@@ -26,6 +26,7 @@
 #include "stream_decoder.h"
 #include "streaming_error.h"
 #include "topic_parameter.h"
+#include "timing_publisher.h"
 
 #include <rclcpp/create_subscription.hpp>
 #include <rclcpp/create_publisher.hpp>
@@ -36,6 +37,7 @@
 #include <algorithm>
 #include <atomic>
 #include <functional>
+#include <limits>
 
 namespace rtsp_image_transport
 {
@@ -181,6 +183,7 @@ struct RTSP_IMAGE_TRANSPORT_NO_EXPORT SubscriberPlugin::Config
     int video_subsession = 0;
     bool rtp_over_tcp = false;
     int rtp_buffer_size = static_cast<int>(DEFAULT_RTP_BUFFER_SIZE);
+    std::optional<unsigned> rtp_reorder_window_us;
     ReconnectPolicy reconnect_policy = ReconnectAlways;
     std::chrono::milliseconds timeout = 2s;
     std::chrono::milliseconds reconnect_minwait = 100ms;
@@ -210,6 +213,14 @@ SubscriberPlugin::SubscriberPlugin()
 SubscriberPlugin::~SubscriberPlugin()
 {
     shutdown();
+}
+
+void SubscriberPlugin::configureClient()
+{
+    client_->setVideoSubsession(static_cast<std::size_t>(config_->video_subsession));
+    client_->setRtpOverTcp(config_->rtp_over_tcp);
+    client_->setRtpBufferSize(static_cast<unsigned>(config_->rtp_buffer_size));
+    client_->setRtpReorderWindowUs(config_->rtp_reorder_window_us);
 }
 
 void SubscriberPlugin::disconnectClient()
@@ -308,8 +319,6 @@ void SubscriberPlugin::subscribeImpl(rclcpp::Node* node, const std::string& base
     custom_qos.durability = RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL;
     /* An incompatible publisher otherwise just means no video, with nothing in
        the log to explain it. */
-    timing_publisher_ = node->create_publisher<std_msgs::msg::String>(base_topic + "/timing", 100);
-    timing_instance_ = std::chrono::steady_clock::now().time_since_epoch().count();
     options.event_callbacks.incompatible_qos_callback = callback_gate_->wrap(
         [this](rclcpp::QOSRequestedIncompatibleQoSInfo& info)
         {
@@ -325,6 +334,7 @@ void SubscriberPlugin::subscribeImpl(rclcpp::Node* node, const std::string& base
         base_topic + "/rtsp", rclcpp::QoS(rclcpp::QoSInitialization::from_rmw(custom_qos), custom_qos),
         std::move(on_url), options);
     logger_ = node->get_logger();
+    setupTimingPublisher(node->create_publisher<std_msgs::msg::String>(base_topic + "/timing", 100));
     clock_ = node->get_clock();
     ScheduledCB::SharedPtr scheduled_cb = std::make_shared<ScheduledCB>(
         callback_gate_->wrap([this] { processFrame(); }), node->get_node_base_interface()->get_context());
@@ -374,9 +384,6 @@ void SubscriberPlugin::subscribeImpl(image_transport::RequiredInterfaces node_in
         [this, callback](std_msgs::msg::String::ConstSharedPtr msg) { internalCallback(msg, callback); });
     auto parameters_interface = node_interfaces.get_node_parameters_interface();
     auto topics_interface = node_interfaces.get_node_topics_interface();
-    timing_publisher_ = rclcpp::create_publisher<std_msgs::msg::String>(
-        parameters_interface, topics_interface, base_topic + "/timing", rclcpp::QoS(100));
-    timing_instance_ = std::chrono::steady_clock::now().time_since_epoch().count();
     url_subscription_ = rclcpp::create_subscription<std_msgs::msg::String>(
         parameters_interface, topics_interface, base_topic + "/rtsp", custom_qos, std::move(on_url), options);
 
@@ -384,6 +391,8 @@ void SubscriberPlugin::subscribeImpl(image_transport::RequiredInterfaces node_in
     auto node_timers = node_interfaces.get_node_timers_interface();
     auto node_parameters = node_interfaces.get_node_parameters_interface();
     logger_ = node_interfaces.get_node_logging_interface()->get_logger();
+    setupTimingPublisher(rclcpp::create_publisher<std_msgs::msg::String>(
+        parameters_interface, topics_interface, base_topic + "/timing", rclcpp::QoS(100)));
     clock_ = std::make_shared<rclcpp::Clock>(RCL_ROS_TIME);
     clock_source_ = std::make_unique<rclcpp::TimeSource>();
     clock_source_->attachClock(clock_);
@@ -445,9 +454,7 @@ void SubscriberPlugin::internalCallback(const std_msgs::msg::String::ConstShared
     try
     {
         client_ = StreamClient::create(topic_name_, msg->data, logger_);
-        client_->setVideoSubsession(static_cast<std::size_t>(config_->video_subsession));
-        client_->setRtpOverTcp(config_->rtp_over_tcp);
-        client_->setRtpBufferSize(static_cast<unsigned>(config_->rtp_buffer_size));
+        configureClient();
         client_->setSessionTimeout(config_->timeout);
         client_->setReceiveStreamDataHandler(std::bind(&SubscriberPlugin::receiveDataStream, this,
                                                        std::placeholders::_1, std::placeholders::_2,
@@ -515,29 +522,23 @@ void SubscriberPlugin::reportMissingHwDecoder(const StreamDecoder& decoder)
                 topic_name_.c_str(), available.empty() ? "none" : available.c_str());
 }
 
+void SubscriberPlugin::setupTimingPublisher(rclcpp::Publisher<std_msgs::msg::String>::SharedPtr publisher)
+{
+    timing_publisher_ = std::make_unique<TimingPublisher>(
+        [publisher = std::move(publisher), source = std::string(url_subscription_->get_topic_name()),
+         instance = std::chrono::steady_clock::now().time_since_epoch().count()](const TimingObservation& record)
+        {
+            if (publisher->get_subscription_count() == 0)
+                return;
+            std_msgs::msg::String message;
+            message.data = record.json(source, instance);
+            publisher->publish(message);
+        }, logger_);
+}
+
 void SubscriberPlugin::receiveDataStream(VideoCodec codec, MediaSubsession* subsession, const FrameDataPtr& data)
 {
-    const auto ingress_id = timing_ingress_id_.fetch_add(1);
-    if (timing_publisher_ && timing_publisher_->get_subscription_count() > 0)
-    {
-        const auto optional_number = [](const auto& value)
-        { return value ? std::to_string(*value) : std::string("null"); };
-        std_msgs::msg::String timing;
-        timing.data = "{\"schema_version\":1,\"source_id\":\"" + std::string(url_subscription_->get_topic_name()) +
-            "\",\"instance\":\"" + std::to_string(timing_instance_) + "\",\"ingress_id\":" +
-            std::to_string(ingress_id) + ",\"receipt\":{\"utc_ns\":" +
-            std::to_string(data->receiveUtcNs()) + ",\"monotonic_ns\":" +
-            std::to_string(data->receiveMonotonicNs()) + "},\"library_presentation_time_ns\":" +
-            std::to_string(data->presentationStamp().nanoseconds()) +
-            ",\"codec\":\"" + std::string(videoCodecName(codec)) + "\",\"media_clock_rate_hz\":" +
-            (subsession ? std::to_string(subsession->rtpTimestampFrequency()) : std::string("null")) +
-            ",\"rtp_timestamp\":" + optional_number(data->rtp_timestamp) +
-            ",\"rtp_ssrc\":" + optional_number(data->rtp_ssrc) +
-            ",\"rtcp_synchronized\":" + (data->rtcp_synchronized ? "true" : "false") +
-            ",\"boundary\":\"completed_access_unit\",\"quality\":\"unverified_media_clock\","
-            "\"measurement_time_ns\":null,\"uncertainty_ns\":null}";
-        timing_publisher_->publish(timing);
-    }
+    const auto received_at = std::chrono::steady_clock::now();
     RCLCPP_DEBUG_THROTTLE(logger_, *steady_clock_, 30000, "[%s] receiving video frames from RTSP stream",
                           topic_name_.c_str());
     if (useReceiveTimestamps())
@@ -546,9 +547,14 @@ void SubscriberPlugin::receiveDataStream(VideoCodec codec, MediaSubsession* subs
            nothing about the node's time base when that is simulated. */
         data->setStamp(clock_->now());
     }
-    pushFrame(data);
+    pushFrame(data, received_at);
     if (notify_frame_)
         notify_frame_();
+    if (timing_publisher_)
+        timing_publisher_->enqueue({timing_ingress_id_++, data->receiveUtcNs(), data->receiveMonotonicNs(),
+                                    data->presentationStamp().nanoseconds(), codec,
+                                    subsession ? std::optional{subsession->rtpTimestampFrequency()} : std::nullopt,
+                                    data->rtp_timestamp, data->rtp_ssrc, data->rtcp_synchronized});
 }
 
 void SubscriberPlugin::setupParameters(
@@ -610,6 +616,13 @@ void SubscriberPlugin::setupParameters(
                               "(0 = keep the system default)")
             .set__integer_range({rcl_interfaces::msg::IntegerRange().set__from_value(0).set__to_value(64 << 20)}));
     declareParameter(
+        node_parameters, param_base_name_ + ".rtp_reorder_window_us", rclcpp::ParameterValue(-1),
+        ParameterDescriptor()
+            .set__description("UDP packet reordering window in microseconds (-1 keeps Live555's default, "
+                              "0 skips missing packets immediately)")
+            .set__integer_range({rcl_interfaces::msg::IntegerRange().set__from_value(-1)
+                                 .set__to_value(std::numeric_limits<unsigned>::max())}));
+    declareParameter(
         node_parameters, param_base_name_ + ".drop_corrupt_frames",
         rclcpp::ParameterValue(config_->decoder.drop_corrupt_frames),
         ParameterDescriptor().set__description(
@@ -640,10 +653,10 @@ void SubscriberPlugin::setupParameters(
         node_parameters, param_base_name_ + ".decoder_stall_timeout",
         rclcpp::ParameterValue(1e-3 * config_->decoder_stall_timeout.count()),
         ParameterDescriptor()
-            .set__description("after startup key-frame acquisition, flush the decoder when it has been fed for "
+            .set__description("flush the decoder when it has been fed for "
                               "this long [s] without producing an image; packet loss can leave a decoder "
                               "rejecting every slice while RTP keeps arriving, which the session timeout cannot "
-                              "detect (0 = never flush)")
+                              "detect. A second stall retries the session if the failure policy permits (0 = disable watchdog)")
             .set__floating_point_range(
                 {rcl_interfaces::msg::FloatingPointRange().set__from_value(0).set__to_value(60)}));
     declareParameter(
@@ -699,6 +712,9 @@ void SubscriberPlugin::updateParameters()
     new_config.rtp_over_tcp = np->get_parameter(param_base_name_ + ".rtp_over_tcp").as_bool();
     new_config.rtp_buffer_size =
         static_cast<int>(np->get_parameter(param_base_name_ + ".rtp_buffer_size").as_int());
+    const auto window = np->get_parameter(param_base_name_ + ".rtp_reorder_window_us").as_int();
+    if (window >= 0)
+        new_config.rtp_reorder_window_us = static_cast<unsigned>(window);
     new_config.decoder.drop_corrupt_frames =
         np->get_parameter(param_base_name_ + ".drop_corrupt_frames").as_bool();
     new_config.decoder.sws_threads =
@@ -732,7 +748,8 @@ void SubscriberPlugin::updateParameters()
        right before it, so either change needs a new session. */
     if (new_config.video_subsession != config_->video_subsession
         || new_config.rtp_over_tcp != config_->rtp_over_tcp
-        || new_config.rtp_buffer_size != config_->rtp_buffer_size)
+        || new_config.rtp_buffer_size != config_->rtp_buffer_size
+        || (!new_config.rtp_over_tcp && new_config.rtp_reorder_window_us != config_->rtp_reorder_window_us))
         changelevel |= LVL_CONNECTION;
 
     const bool retry_settings_changed = new_config.reconnect_policy != config_->reconnect_policy ||
@@ -859,77 +876,49 @@ void SubscriberPlugin::processFrame()
                 decoder->setDecodeFrames(StreamDecoder::DecodeFrames::All);
                 old_lag_ = 0s;
             }
+            const auto withheld_before = decoder->framesBeforeKeyframe();
+            bool decode_error = false;
+            try
+            {
+                decoder->decodeVideo(frame.data);
+            }
+            catch (const DecodingError& e)
+            {
+                decode_error = true;
+                RCLCPP_WARN_THROTTLE(logger_, *steady_clock_, 5000, "[%s] %s", topic_name_.c_str(), e.what());
+            }
             bool produced = false;
-            if (decoder->decodeVideo(frame.data) > 0)
+            while (sensor_msgs::msg::Image::UniquePtr decoded = decoder->nextFrame())
             {
-                while (sensor_msgs::msg::Image::UniquePtr decoded = decoder->nextFrame())
+                // PLAY can succeed on a camera that never sends a picture.
+                // Reset backoff only after decoding proves the feed works.
+                if (reconnect_cause_ != ReconnectCause::None)
                 {
-                    // PLAY can succeed on a camera that never sends a picture.
-                    // Reset backoff only after decoding proves the feed works.
-                    if (reconnect_cause_ != ReconnectCause::None)
-                    {
-                        std::lock_guard<std::mutex> lock{cooldown_mutex_};
-                        cooldown_ = config_->reconnect_minwait;
-                        reconnect_cause_ = ReconnectCause::None;
-                    }
-                    decoded->header.frame_id = config_->frame_id;
-                    sensor_msgs::msg::Image::ConstSharedPtr img(std::move(decoded));
-                    produced = true;
-                    // The user may shut down this subscription in its callback.
-                    const auto callback = callback_;
-                    const auto generation = connection_generation_;
-                    callback(img);
-                    if (!gate->active || generation != connection_generation_)
-                        return;
+                    std::lock_guard<std::mutex> lock{cooldown_mutex_};
+                    cooldown_ = config_->reconnect_minwait;
+                    reconnect_cause_ = ReconnectCause::None;
                 }
+                decoded->header.frame_id = config_->frame_id;
+                sensor_msgs::msg::Image::ConstSharedPtr img(std::move(decoded));
+                produced = true;
+                // The user may shut down this subscription in its callback.
+                const auto callback = callback_;
+                const auto generation = connection_generation_;
+                callback(img);
+                if (!gate->active || generation != connection_generation_)
+                    return;
             }
-            const auto now = std::chrono::steady_clock::now();
-            bool stalled = false;
-            std::size_t stall_count = 0;
+            // Preserve the initial late-join grace period. After a flush,
+            // decoded pictures withheld by the key-frame gate are progress,
+            // while a decoder that accepts input silently still needs recovery.
+            const bool acquiring = decoder->awaitingKeyframe() && !decode_error &&
+                (!flushed_for_stall_ || decoder->framesBeforeKeyframe() > withheld_before);
+            if (decoderNeedsReconnect(*decoder, produced, dropping || acquiring))
             {
-                std::lock_guard<std::mutex> lock{stall_mutex_};
-                /* Let the decoder's bounded startup gate finish before judging
-                   its lack of output as a stall. This is especially important
-                   for a late join to an intra-refresh stream: it has no future
-                   IDR, and repeatedly flushing here would reset the bounded
-                   key-frame fallback before it could ever be reached.
-                   Intentional overload drops also explain a lack of output. */
-                if (produced || dropping || decoder->awaitingKeyframe()
-                    || last_image_out_.time_since_epoch().count() == 0)
-                {
-                    last_image_out_ = now;
-                }
-                else if (config_->decoder_stall_timeout > 0ms
-                         && now - last_image_out_ > config_->decoder_stall_timeout)
-                {
-                    /* Frames are still arriving — this loop is running on them —
-                       but nothing has come out of the decoder for long enough that
-                       it is not simply between key frames. Lost packets can leave
-                       an H.264 decoder rejecting every subsequent slice, and the
-                       session watchdog cannot see it because the transport is
-                       healthy. Flushing gives up the broken reference chain and
-                       restarts at the next key frame. */
-                    decoder->flush();
-                    last_image_out_ = now;
-                    stall_count = ++decoder_stalls_;
-                    stalled = true;
-                }
-            }
-            if (stalled)
-            {
-                RCLCPP_WARN(logger_,
-                            "[%s] decoder produced no image for %.1f s while still receiving data; "
-                            "flushing it and resuming at the next key frame (%zu so far)",
-                            topic_name_.c_str(), 1e-3 * config_->decoder_stall_timeout.count(), stall_count);
+                reconnect(ReconnectCause::Failure);
+                return;
             }
         }
-    }
-    catch (const DecodingError& e)
-    {
-        if (!gate->active)
-            return;
-        /* A lossy link can make this fail on every access unit. */
-        RCLCPP_WARN_THROTTLE(logger_, *steady_clock_, 5000, "[%s] %s", topic_name_.c_str(), e.what());
     }
     catch (const std::exception& e)
     {
@@ -952,6 +941,37 @@ void SubscriberPlugin::processFrame()
         session_finished_ = false;
         reconnect(ReconnectCause::Finished);
     }
+}
+
+bool SubscriberPlugin::decoderNeedsReconnect(StreamDecoder& decoder, bool produced, bool intentional_wait)
+{
+    const auto now = std::chrono::steady_clock::now();
+    if (produced)
+        flushed_for_stall_ = false;
+    if (produced || intentional_wait || config_->decoder_stall_timeout == 0ms || last_image_out_.time_since_epoch() == 0s)
+    {
+        last_image_out_ = now;
+        return false;
+    }
+    if (now - last_image_out_ < config_->decoder_stall_timeout)
+        return false;
+
+    last_image_out_ = now;
+    if (flushed_for_stall_)
+    {
+        if (!reconnectAfterFailure(config_->reconnect_policy))
+            return false;
+        RCLCPP_WARN(logger_, "[%s] decoder still stalled after flushing; reconnecting for fresh stream configuration",
+                    topic_name_.c_str());
+        return true;
+    }
+
+    decoder.flush();
+    flushed_for_stall_ = true;
+    ++decoder_stalls_;
+    RCLCPP_WARN(logger_, "[%s] no decoded image for %.1f s; flushing decoder (%zu stalls so far)",
+                topic_name_.c_str(), 1e-3 * config_->decoder_stall_timeout.count(), decoder_stalls_);
+    return false;
 }
 
 void SubscriberPlugin::sessionStarted()
@@ -1010,9 +1030,7 @@ void SubscriberPlugin::reconnect(ReconnectCause cause)
     failed_ = true;
     reconnect_cause_ = cause;
     decoder_.store(nullptr);
-    client_->setVideoSubsession(static_cast<std::size_t>(config_->video_subsession));
-    client_->setRtpOverTcp(config_->rtp_over_tcp);
-    client_->setRtpBufferSize(static_cast<unsigned>(config_->rtp_buffer_size));
+    configureClient();
     clearQueuedFrames();
     {
         std::lock_guard<std::mutex> lock{cooldown_mutex_};
@@ -1121,8 +1139,8 @@ void SubscriberPlugin::clearQueuedFrames()
     }
     /* A new session starts its own stall window; the old one's silence says
        nothing about the decoder that is about to be fed. */
-    std::lock_guard<std::mutex> lock{stall_mutex_};
     last_image_out_ = {};
+    flushed_for_stall_ = false;
 }
 
 }  // namespace rtsp_image_transport

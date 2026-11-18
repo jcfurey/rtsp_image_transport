@@ -56,6 +56,10 @@ launch:
         of data it is already too late to show. Turn on for a link lossy
         enough that artefacts cost more than delay.
   - arg:
+      name: rtp_reorder_window_us
+      default: '-1'
+      description: UDP reordering window in microseconds (-1 keeps Live555's default, 0 skips gaps immediately)
+  - arg:
       name: reconnect_policy
       default: '3'
       description: Retry policy (0 never, 1 timeouts, 2 also failures, 3 also normal stream endings)
@@ -82,7 +86,8 @@ launch:
         Flush the decoder when it has been fed for this long [s] without
         producing an image. Packet loss can leave a decoder rejecting every
         slice while RTP keeps arriving, which the session timeout cannot see
-        because the transport looks healthy (0 = never flush).
+        because the transport looks healthy. A second stall retries the session if
+        reconnect_policy permits failure retries (0 seconds disables the watchdog).
 
   - node:
       pkg: image_transport
@@ -113,6 +118,9 @@ launch:
           type: bool
         - name: in.rtsp.rtp_buffer_size
           value: 2097152
+          type: int
+        - name: in.rtsp.rtp_reorder_window_us
+          value: $(var rtp_reorder_window_us)
           type: int
         - name: in.rtsp.max_latency
           value: $(var max_latency)

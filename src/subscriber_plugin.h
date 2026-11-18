@@ -47,6 +47,7 @@ namespace rtsp_image_transport
 
 class StreamClient;
 class StreamDecoder;
+class TimingPublisher;
 
 class RTSP_IMAGE_TRANSPORT_EXPORT SubscriberPlugin : public image_transport::SubscriberPlugin
 {
@@ -86,6 +87,7 @@ private:
         FrameDataPtr data;
         std::chrono::steady_clock::time_point received_at;
     };
+    void setupTimingPublisher(rclcpp::Publisher<std_msgs::msg::String>::SharedPtr publisher);
     void receiveDataStream(VideoCodec codec, MediaSubsession* subsession, const FrameDataPtr& data);
     void subsessionStarted(VideoCodec codec, MediaSubsession* subsession);
     void sessionFailed(int code, const std::string& message);
@@ -93,7 +95,9 @@ private:
     void sessionFinished();
     void sessionTimeout();
     void processFrame();
+    bool decoderNeedsReconnect(StreamDecoder& decoder, bool produced, bool intentional_wait);
     void scheduleEvent(std::function<void()> event);
+    void configureClient();
     void disconnectClient();
     bool useReceiveTimestamps() const;
     void reportMissingHwDecoder(const StreamDecoder& decoder);
@@ -114,9 +118,8 @@ private:
     // the event loop wait on the executor.
     std::shared_ptr<CallbackGate> callback_gate_ = std::make_shared<CallbackGate>();
     rclcpp::Subscription<std_msgs::msg::String>::SharedPtr url_subscription_;
-    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr timing_publisher_;
-    std::atomic<std::uint64_t> timing_ingress_id_{0};
-    std::int64_t timing_instance_{};
+    std::unique_ptr<TimingPublisher> timing_publisher_;
+    std::uint64_t timing_ingress_id_ = 0;
     bool shutdown_ = false;
     bool session_finished_ = false;
     ReconnectCause reconnect_cause_ = ReconnectCause::None;
@@ -153,7 +156,8 @@ private:
        RTP arrives normally while the decoder rejects every slice. Wall clock
        deliberately, like the reconnect timers: a stalled decoder is a real
        time problem whether or not a simulation is paused. */
-    mutable std::mutex stall_mutex_;
+    // Updated by serialized executor callbacks.
+    bool flushed_for_stall_ = false;
     std::chrono::steady_clock::time_point last_image_out_{};
     std::size_t decoder_stalls_ = 0;
 

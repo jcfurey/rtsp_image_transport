@@ -440,6 +440,14 @@ The encoder's VBV buffer is a quarter of the target bitrate, which bounds how
 far a single picture may overshoot its share of the link and therefore how
 long one frame can occupy it.
 
+The subscriber publishes per-access-unit timing observations on
+``<base_topic>/timing``. Each observation pairs the first NAL's presentation
+time, RTP timestamp, sender SSRC and RTCP synchronization state with the
+completed picture's local receipt times. A separate worker publishes the
+observations. If it falls behind, its queue retains the newest 100 pending
+observations. Gaps in ``ingress_id`` can therefore occur during continuous
+video delivery.
+
 
 RTP transport and packet loss
 =============================
@@ -448,9 +456,13 @@ The subscriber runs RTP on its own UDP sockets by default (``rtp_over_tcp``,
 off), because for live video a late frame is worth less than a missing one.
 TCP cannot drop: a lost segment stalls every byte queued behind it until the
 retransmission arrives, and the viewer waits through that for data it is
-already too late to display. Loss on UDP costs a slice of one picture and the
-stream carries on at once, so latency stays bounded by the link rather than by
-its worst recent loss.
+already too late to display. On UDP the receiver waits for missing packets
+according to Live555's reordering window. Set the subscriber parameter or
+receive launch argument ``rtp_reorder_window_us`` to tune this wait. The
+default, ``-1``, uses the installed Live555 default (100 ms on the tested
+build). ``10000`` allows 10 ms for late packets, and ``0`` skips a detected gap
+immediately. Shorter windows can discard more out-of-order packets. This wait
+precedes the decoder's ``max_latency`` queue budget.
 
 The subscriber asks for a 2 MB receive buffer on the RTP socket
 (``rtp_buffer_size``), since the kernel default holds well under one HD frame
@@ -517,9 +529,12 @@ it does not reliably recover on its own. The session timeout cannot see this,
 because RTP is still arriving normally; only the pictures have stopped.
 
 ``decoder_stall_timeout`` (float, default ``2.0`` s) is the watchdog for it.
-After the decoder's bounded startup key-frame wait has finished, being fed for
-that long without producing an image makes it flush and resume at the next key
-frame. Set it to ``0`` to disable.
+Repeated decode errors count toward this timeout. On the first stall the
+receiver flushes the decoder. A second stall without recovery starts a new
+RTSP session to retrieve fresh SDP when ``reconnect_policy`` permits retries
+after failure (2 or 3). Intentional queue drops and progress toward key-frame
+acquisition suspend the watchdog. Set ``decoder_stall_timeout`` to ``0`` to
+disable it.
 
 The underlying cause was that the decoder had to guess where pictures began.
 Both ends now mark access units properly — the server sets the RTP marker bit

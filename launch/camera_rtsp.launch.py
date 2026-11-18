@@ -62,6 +62,9 @@ def _configuration(context):
         raise ValueError('width and height must be positive')
     if kind == 'lucid' and (width != 0 or height != 0):
         raise ValueError('Set Lucid ROI through configuration_file, not width/height')
+    reorder_window = int(value('rtp_reorder_window_us'))
+    if not -1 <= reorder_window <= 0xffffffff:
+        raise ValueError('rtp_reorder_window_us must be -1 or fit in an unsigned 32-bit integer')
     decoder_budget = float(value('max_latency'))
     timestamp_source = int(value('timestamp_source'))
     if not 0 <= decoder_budget <= 10 or timestamp_source not in (0, 1, 2):
@@ -138,6 +141,7 @@ def _configuration(context):
         'composed': _boolean('composed', setting('composed')),
         'decode': _boolean('decode', value('decode')),
         'rtp_over_tcp': _boolean('rtp_over_tcp', value('rtp_over_tcp')),
+        'rtp_reorder_window_us': reorder_window,
         'low_latency': _boolean('low_latency', value('low_latency')),
         'max_latency': decoder_budget, 'timestamp_source': timestamp_source,
     }
@@ -202,6 +206,7 @@ def _pipeline(context):
                 'frame_id': config['frame_id'], 'timestamp_source': str(config['timestamp_source']),
                 'rtp_over_tcp': str(config['rtp_over_tcp']).lower(),
                 'low_latency': str(config['low_latency']).lower(),
+                'rtp_reorder_window_us': str(config['rtp_reorder_window_us']),
                 'max_latency': str(config['max_latency']),
             }.items(),
         )
@@ -224,6 +229,7 @@ def generate_launch_description():
         'rtsp_port': ('8555', 'RTSP listening port'),
         'decode': ('true', 'Offer decoded ROS images on demand'),
         'rtp_over_tcp': ('false', 'Use TCP for the optional ROS decoder'),
+        'rtp_reorder_window_us': ('-1', 'Optional ROS decoder UDP reordering window in microseconds'),
         'low_latency': ('true', 'Minimize optional ROS decoder buffering'),
         'max_latency': ('0.2', 'Optional ROS decoder queue budget in seconds; 0 disables dropping'),
         'timestamp_source': ('1', 'Decoded image timestamps: 0 sender, 1 receiver, 2 automatic'),

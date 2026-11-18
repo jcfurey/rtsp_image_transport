@@ -97,6 +97,9 @@ output QoS. The relevant existing controls include:
   non-key frames at twice it, and all frames at four times it. Lowering the
   budget trades continuity for freshness during overload; it is not a strict
   end-to-end limit. ``0`` disables dropping and allows delay to grow.
+* ``rtp_reorder_window_us:=10000`` allows a 10 ms wait for missing UDP
+  packets before decoding. The default ``-1`` uses Live555's window. With
+  ``0``, out-of-order packets arriving after a gap can be discarded immediately.
 * ``rtp_over_tcp:=true`` selects TCP when required by the camera or network.
 * ``timestamp_source`` selects sender, receiver, or automatic timestamps.
   Receiver timestamps are useful when camera and ROS clocks are not aligned,

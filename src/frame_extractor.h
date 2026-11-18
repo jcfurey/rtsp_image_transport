@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace rtsp_image_transport
@@ -44,7 +45,7 @@ public:
     VideoCodec codec() const;
 
 protected:
-    Boolean continuePlaying();
+    Boolean continuePlaying() override;
 
 private:
     FrameExtractor(const std::weak_ptr<StreamClient>& stream_client, UsageEnvironment& env,
@@ -54,48 +55,33 @@ private:
                                  struct timeval presentationTime, unsigned durationInMicroseconds);
     void deliverFrame(unsigned frameSize, unsigned numTruncatedBytes, struct timeval presentationTime,
                       unsigned durationInMicroseconds);
-    void deliverNalUnit(unsigned frameSize, unsigned numTruncatedBytes, struct timeval presentationTime);
-    void closeMarkedAccessUnit();
-
-    /* Copies the out-of-band parameter sets to the front of an empty buffer */
-    void seedParameterSets();
-    /* Hands over whatever access unit is still buffered. Called when the source
-       closes: the last picture of a stream has no successor to close it, and
-       without this it would be held until the extractor was destroyed. */
-    void flushPending();
+    void deliverNalUnit(StreamClient& client, unsigned frameSize, unsigned numTruncatedBytes, struct timeval presentationTime);
+    void finishAccessUnit(StreamClient& client);
     static void sourceClosed(void* obj);
 
     std::weak_ptr<StreamClient> stream_client_;
     MediaSubsession* subsession_;
     VideoCodec codec_;
-    /* Grows on demand: a 4K key frame easily exceeds the initial size, and a
-       truncated NAL unit is worthless to the decoder. */
-    std::vector<unsigned char> buffer_;
-    std::size_t buffer_length_;
+    // Live555 always has the whole NAL buffer available, including while the
+    // previous picture is waiting for a marker or a change of timestamp.
+    std::vector<unsigned char> nal_buffer_;
+    std::vector<unsigned char> access_unit_;
     /* The VPS/SPS/PPS NAL units the SDP announced, already in Annex B form.
        Kept so they can be prepended again after the buffer is discarded: a
        camera that only sends them out of band would otherwise never get them to
        the decoder at all. */
     std::vector<unsigned char> parameter_sets_;
-    bool warned_at_limit_;
-    /* Presentation time of the first NAL unit in the buffer, which stamps the
-       access unit. Also the fallback boundary when there is no RTP source. */
-    struct timeval buffer_time_
-    {
-        0, 0
-    };
-    bool have_buffer_time_ = false;
+    bool warned_at_limit_ = false;
+    bool have_picture_ = false;
     bool discarding_access_unit_ = false;
-    /* RTP timestamp of the buffered NAL units; the access unit boundary
-       whenever there is an RTP source to read it from. */
-    std::uint32_t buffer_rtp_time_ = 0;
-    /* Nesting of deliverFrame(), and whether a marker bit seen inside it still
-       has to close the access unit once the current RTP packet is drained. */
+    // Capture the first NAL's presentation time and matching RTP observations.
+    timeval presentation_time_{};
+    std::optional<std::uint32_t> rtp_timestamp_, ssrc_;
+    bool rtcp_synchronized_ = false;
+    // A marked aggregation packet can deliver several NALs recursively.
     unsigned delivery_depth_ = 0;
     bool marker_pending_ = false;
-    /* Leading bytes of the buffer that were already handed over as a closed
-       access unit, to be discarded when the next NAL unit arrives. */
-    std::size_t delivered_length_ = 0;
+    bool source_closed_ = false;
 };
 
 }  // namespace rtsp_image_transport

@@ -4,12 +4,14 @@
 #include "streaming_error.h"
 #include "subscriber_plugin.h"
 #include "test_helpers.h"
+#include "timing_publisher.h"
 
 #include <gtest/gtest.h>
 #include <rclcpp/rclcpp.hpp>
 
 #include <algorithm>
 #include <chrono>
+#include <future>
 #include <utility>
 #include <vector>
 
@@ -118,6 +120,18 @@ class SubscriberPluginTestPeer
     static std::size_t stalls(const SubscriberPlugin& plugin)
     {
         return plugin.decoder_stalls_;
+    }
+    static void setTimingWriter(SubscriberPlugin& plugin, TimingPublisher::Publish write)
+    {
+        plugin.timing_publisher_ = std::make_unique<TimingPublisher>(std::move(write), plugin.logger_);
+    }
+    static void receive(SubscriberPlugin& plugin, const FrameDataPtr& frame)
+    {
+        plugin.receiveDataStream(VideoCodec::H264, nullptr, frame);
+    }
+    static auto reorderWindow(const SubscriberPlugin& plugin)
+    {
+        return plugin.client_->rtpReorderWindowUs();
     }
     static void attachClient(SubscriberPlugin& plugin, const rclcpp::Node::SharedPtr& node)
     {
@@ -626,4 +640,103 @@ TEST_F(SubscriberPerformance, ADecodedImageResetsTheRetryBackoff)
     SubscriberPluginTestPeer::process(*plugin);
     ASSERT_GT(images.size(), 0u);
     EXPECT_EQ(SubscriberPluginTestPeer::cooldown(*plugin), 100ms);
+}
+
+TEST_F(SubscriberPerformance, RepeatedDecodeErrorsFlushThenRetryWithFreshSdp)
+{
+    const auto packets = encodeTestStream(VideoCodec::H264, 320, 240, 1);
+    ASSERT_EQ(packets.size(), 1u);
+    SubscriberPluginTestPeer::attachClient(*plugin, node);
+    const auto good = accessUnit(packets.front());
+    SubscriberPluginTestPeer::push(*plugin, good);
+    drain();
+    ASSERT_EQ(images.size(), 1u);
+    // An access-unit delimiter survived packet loss, but its slices did not.
+    const auto lost_slices = accessUnit({0, 0, 0, 1, 0x09, 0xf0});
+    auto expire = [&] {
+        SubscriberPluginTestPeer::ageStallWindow(*plugin);
+        SubscriberPluginTestPeer::push(*plugin, lost_slices);
+        drain();
+    };
+    expire();
+    EXPECT_EQ(SubscriberPluginTestPeer::stalls(*plugin), 1u);
+    EXPECT_FALSE(SubscriberPluginTestPeer::timer(*plugin));
+    SubscriberPluginTestPeer::push(*plugin, good);
+    drain();
+    ASSERT_EQ(images.size(), 2u);
+    expire();
+    EXPECT_EQ(SubscriberPluginTestPeer::stalls(*plugin), 2u);
+    EXPECT_FALSE(SubscriberPluginTestPeer::timer(*plugin));
+    expire();
+    EXPECT_TRUE(SubscriberPluginTestPeer::timer(*plugin));
+    EXPECT_FALSE(SubscriberPluginTestPeer::decoder(*plugin));
+}
+
+TEST_F(SubscriberPerformance, DisabledRecoveryPoliciesPreserveTheLiveSession)
+{
+    SubscriberPluginTestPeer::attachClient(*plugin, node);
+    ASSERT_TRUE(node->set_parameter(rclcpp::Parameter("input.rtsp.reconnect_policy", 0)).successful);
+    ASSERT_TRUE(node->set_parameter(rclcpp::Parameter("input.rtsp.decoder_stall_timeout", 0.0)).successful);
+    const auto invalid = accessUnit({0, 0, 0, 1, 0x09, 0xf0});
+    auto expire = [&] {
+        SubscriberPluginTestPeer::ageStallWindow(*plugin);
+        SubscriberPluginTestPeer::push(*plugin, invalid);
+        drain();
+    };
+    expire();
+    EXPECT_EQ(SubscriberPluginTestPeer::stalls(*plugin), 0u);
+    ASSERT_TRUE(node->set_parameter(rclcpp::Parameter("input.rtsp.decoder_stall_timeout", 1.0)).successful);
+    expire();
+    expire();
+    EXPECT_EQ(SubscriberPluginTestPeer::stalls(*plugin), 1u);
+    EXPECT_EQ(SubscriberPluginTestPeer::decoder(*plugin), decoder);
+    EXPECT_FALSE(SubscriberPluginTestPeer::timer(*plugin));
+}
+
+TEST_F(SubscriberPerformance, ReorderSettingAppliesToReplacementSessions)
+{
+    SubscriberPluginTestPeer::attachClient(*plugin, node);
+    for (int us : {10000, 0, -1})
+    {
+        ASSERT_TRUE(node->set_parameter(rclcpp::Parameter("input.rtsp.rtp_reorder_window_us", us)).successful);
+        if (us >= 0)
+            EXPECT_EQ(SubscriberPluginTestPeer::reorderWindow(*plugin), static_cast<unsigned>(us));
+        else
+            EXPECT_FALSE(SubscriberPluginTestPeer::reorderWindow(*plugin));
+    }
+}
+
+TEST_F(SubscriberPerformance, BlockedTimingWriterPreservesVideoAndBoundsObservations)
+{
+    ASSERT_TRUE(node->set_parameter(rclcpp::Parameter("input.rtsp.max_latency", 0.0)).successful);
+    const auto packets = encodeTestStream(VideoCodec::H264, 64, 64, 1);
+    ASSERT_EQ(packets.size(), 1u);
+    std::promise<void> entered, release, finished;
+    auto resume = release.get_future();
+    std::vector<std::uint64_t> observed;
+    SubscriberPluginTestPeer::setTimingWriter(*plugin, [&](const TimingObservation& record) {
+        observed.push_back(record.ingress_id);
+        if (record.ingress_id == 0)
+        {
+            entered.set_value();
+            EXPECT_EQ(resume.wait_for(5s), std::future_status::ready);
+        }
+        if (record.ingress_id == 120)
+            finished.set_value();
+    });
+
+    const auto frame = accessUnit(packets.front());
+    SubscriberPluginTestPeer::receive(*plugin, frame);
+    EXPECT_EQ(entered.get_future().wait_for(2s), std::future_status::ready);
+    for (std::size_t i = 1; i <= 120; ++i)
+        SubscriberPluginTestPeer::receive(*plugin, frame);
+    drain();
+    EXPECT_EQ(images.size(), 121u);
+    release.set_value();
+    EXPECT_EQ(finished.get_future().wait_for(2s), std::future_status::ready);
+    plugin->shutdown();  // join the writer before inspecting its results
+    ASSERT_EQ(observed.size(), 101u);
+    EXPECT_EQ(observed.front(), 0u);
+    for (std::size_t i = 1; i < observed.size(); ++i)
+        EXPECT_EQ(observed[i], i + 20);
 }

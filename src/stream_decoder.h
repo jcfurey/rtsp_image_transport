@@ -112,6 +112,7 @@ public:
     /* True while decoded pictures are intentionally withheld because this
        session has not reached a key frame (or the bounded fallback) yet. */
     bool awaitingKeyframe() const noexcept;
+    std::size_t framesBeforeKeyframe() const noexcept { return frames_before_keyframe_; }
     void setDecodeFrames(DecodeFrames which) noexcept;
     /* Safe to request from another thread. The decoding thread replaces only
        the scaler before converting the next image; codec state is retained. */

@@ -35,6 +35,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 namespace rtsp_image_transport
@@ -88,6 +89,9 @@ public:
        over TCP, which has no socket of its own. 0 keeps the system default. */
     void setRtpBufferSize(unsigned bytes) noexcept;
     unsigned rtpBufferSize() const noexcept;
+    // UDP only. An unset window preserves the installed Live555 default.
+    void setRtpReorderWindowUs(std::optional<unsigned> window) noexcept;
+    std::optional<unsigned> rtpReorderWindowUs() const noexcept;
     void setSessionTimeout(const std::chrono::milliseconds& timeout) noexcept;
     void setSubsessionStartedHandler(SubsessionStartedHandler handler) noexcept;
     void setSubsessionFinishedHandler(SubsessionFinishedHandler handler) noexcept;
@@ -122,6 +126,7 @@ private:
     std::size_t video_subsession_;
     bool rtp_over_tcp_;
     unsigned rtp_buffer_size_;
+    std::optional<unsigned> rtp_reorder_window_us_;
     bool retried_on_454_error_;
     std::chrono::milliseconds timeout_;
     mutable std::mutex client_mutex_;

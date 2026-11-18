@@ -98,7 +98,7 @@ class CameraLaunch(unittest.TestCase):
 
     def test_invalid_stream_settings_fail_before_driver_start(self):
         for override in ({'framerate': '0'}, {'bitrate': '0'}, {'rtsp_port': '65536'},
-                         {'composed': 'maybe'}, {'max_latency': '-1'}, {'timestamp_source': '3'}):
+                         {'composed': 'maybe'}, {'max_latency': '-1'}, {'rtp_reorder_window_us': '-2'}, {'timestamp_source': '3'}):
             with self.subTest(override=override), self.assertRaises(ValueError):
                 CAMERA._configuration(context('realsense', **override))
         with self.assertRaisesRegex(ValueError, 'Lucid ROI'):
@@ -128,7 +128,7 @@ class CameraLaunch(unittest.TestCase):
     def test_decoder_controls_are_forwarded_to_the_receiving_launch(self):
         with patch.object(CAMERA, 'get_package_share_directory', return_value=str(ROOT)):
             actions = CAMERA._pipeline(context('realsense', max_latency='0.05',
-                                               low_latency='false', timestamp_source='0'))
+                                               low_latency='false', timestamp_source='0', rtp_reorder_window_us='10000'))
         group = next(action for action in actions if isinstance(action, GroupAction))
         decoder = next(action for action in group.get_sub_entities()
                        if isinstance(action, IncludeLaunchDescription))
@@ -136,6 +136,7 @@ class CameraLaunch(unittest.TestCase):
         self.assertEqual(values['max_latency'], '0.05')
         self.assertEqual(values['low_latency'], 'false')
         self.assertEqual(values['timestamp_source'], '0')
+        self.assertEqual(values['rtp_reorder_window_us'], '10000')
 
 
 if __name__ == '__main__':

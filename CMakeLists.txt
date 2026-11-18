@@ -175,6 +175,7 @@ add_library(
     src/stream_decoder.cpp
     src/stream_encoder.cpp
     src/stream_server.cpp
+    src/timing_publisher.cpp
     src/video_codec.cpp
 )
 set_target_properties(

@@ -165,7 +165,7 @@ Common transport settings
 -------------------------
 
 All profiles accept ``composed``, ``framerate``, ``bitrate``, ``rtsp_port``,
-``camera_namespace``, ``camera_name``, ``decode``, ``rtp_over_tcp``,
+``camera_namespace``, ``camera_name``, ``decode``, ``rtp_over_tcp``, ``rtp_reorder_window_us``,
 ``low_latency``, ``max_latency``, ``timestamp_source``, ``frame_id``, and
 ``driver_params_file``. ``max_latency`` controls the optional ROS decoder's
 queue budget; it defaults to 0.2 seconds and is not an end-to-end limit. For

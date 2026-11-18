@@ -467,7 +467,11 @@ void Live555Client::setupNextSubsession(Live555Client* c) noexcept
             RCLCPP_INFO(sc->logger(), "[%s] selected RTSP video subsession %zu with %s video, RTP over %s",
                         sc->topicName().c_str(), index, videoCodecName(codec).c_str(), over_tcp ? "TCP" : "UDP");
             if (!over_tcp)
+            {
                 enlargeRtpBuffer(c, sc);
+                if (auto window = sc->rtpReorderWindowUs(); window && c->subsession_->rtpSource())
+                    c->subsession_->rtpSource()->setPacketReorderingThresholdTime(*window);
+            }
             RCLCPP_DEBUG(sc->logger(), "[%s] sending SETUP command for media subsession", sc->topicName().c_str());
             /* Interleave RTP over the RTSP connection when asked. UDP loses
                whole packets under buffer pressure, and a lost slice leaves its
@@ -633,6 +637,18 @@ void StreamClient::setRtpBufferSize(unsigned bytes) noexcept
 {
     std::lock_guard<std::mutex> lock{client_mutex_};
     rtp_buffer_size_ = bytes;
+}
+
+void StreamClient::setRtpReorderWindowUs(std::optional<unsigned> window) noexcept
+{
+    std::lock_guard<std::mutex> lock{client_mutex_};
+    rtp_reorder_window_us_ = window;
+}
+
+std::optional<unsigned> StreamClient::rtpReorderWindowUs() const noexcept
+{
+    std::lock_guard<std::mutex> lock{client_mutex_};
+    return rtp_reorder_window_us_;
 }
 
 std::string StreamClient::url() const noexcept

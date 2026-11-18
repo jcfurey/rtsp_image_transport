@@ -32,6 +32,7 @@
 #include "event_loop.h"
 #include "frame_data.h"
 #include "stream_client.h"
+#include "stream_server.h"
 #include "test_helpers.h"
 #include "video_codec.h"
 
@@ -48,9 +49,12 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -233,6 +237,12 @@ std::vector<std::uint8_t> syntheticNal(std::uint8_t nal_type, std::size_t payloa
 class ExtractorHarness
 {
 public:
+    struct SourceClock
+    {
+        std::optional<std::uint32_t> timestamp, ssrc;
+        bool synchronized;
+    };
+
     explicit ExtractorHarness(const std::string& sdp) : loop_(EventLoop::create())
     {
         session_ = MediaSession::createNew(loop_->env(), sdp.c_str());
@@ -246,6 +256,7 @@ public:
             {
                 std::lock_guard<std::mutex> lock{mutex_};
                 delivered_.emplace_back(data->data(), data->data() + data->length());
+                sources_.push_back({data->rtp_timestamp, data->rtp_ssrc, data->rtcp_synchronized});
             });
     }
 
@@ -268,6 +279,12 @@ public:
             loop_->post([this] { Medium::close(session_); });
         client_.reset();
         loop_->stop();
+    }
+
+    auto sources() const
+    {
+        std::lock_guard lock{mutex_};
+        return sources_;
     }
 
     bool usable() const
@@ -324,7 +341,8 @@ public:
        depacketizer — aggregation packets and per-packet marker bits included,
        which a scripted source cannot reproduce. */
     std::vector<std::vector<std::uint8_t>> runRtp(const std::vector<std::vector<std::uint8_t>>& packets,
-                                                  std::size_t expected_deliveries)
+                                                  std::size_t expected_deliveries,
+                                                  std::optional<std::uint16_t> sender_report_after = std::nullopt)
     {
         unsigned short port = 0;
         loop_->post(
@@ -347,6 +365,26 @@ public:
         for (const std::vector<std::uint8_t>& packet : packets)
         {
             ::sendto(fd, packet.data(), packet.size(), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+            if (sender_report_after && ((packet[2] << 8) | packet[3]) == *sender_report_after)
+            {
+                // Apply the report between these two packets on Live555's event loop.
+                bool applied = false;
+                const auto deadline = std::chrono::steady_clock::now() + 2s;
+                while (!applied && std::chrono::steady_clock::now() < deadline)
+                {
+                    loop_->post([&] {
+                        auto* rtp = subsession_->rtpSource();
+                        if (rtp->curPacketRTPSeqNum() == *sender_report_after)
+                        {
+                            rtp->receptionStatsDB().noteIncomingSR(rtp->lastReceivedSSRC(), 3900000000u, 0, 3000);
+                            applied = true;
+                        }
+                    });
+                    if (!applied)
+                        std::this_thread::sleep_for(1ms);
+                }
+                EXPECT_TRUE(applied);
+            }
             std::this_thread::sleep_for(2ms);
         }
         ::close(fd);
@@ -379,6 +417,7 @@ private:
     ScriptedSource* source_ = nullptr;
     mutable std::mutex mutex_;
     std::vector<std::vector<std::uint8_t>> delivered_;
+    std::vector<SourceClock> sources_;
     std::atomic<std::size_t> consumed_{0};
 };
 
@@ -709,4 +748,125 @@ TEST(FrameExtractorRtp, AnRtpTimestampChangeSplitsPicturesWithoutMarkerBits)
     EXPECT_EQ(nalOffsets(delivered[0]).size(), 2u);
     EXPECT_EQ(std::count(delivered[1].begin(), delivered[1].end(), std::uint8_t{0xC3}), 200);
     EXPECT_EQ(std::count(delivered[2].begin(), delivered[2].end(), std::uint8_t{0xD4}), 200);
+}
+
+TEST(FrameExtractorH264, AdjacentLargePicturesHaveIndependentReceiveSpace)
+{
+    const auto first = h264Slice(150 * 1024, 0xa1);
+    const auto second = h264Slice(150 * 1024, 0xb2);
+    ExtractorHarness harness(H264_RTP_SDP);
+    const auto delivered = harness.run({first, second});
+    ASSERT_EQ(delivered.size(), 2u);
+    for (std::size_t i = 0; i < delivered.size(); ++i)
+    {
+        const auto& nal = i == 0 ? first : second;
+        ASSERT_EQ(delivered[i].size(), 4 + nal.size());
+        EXPECT_TRUE(std::equal(nal.begin(), nal.end(), delivered[i].begin() + 4));
+    }
+}
+
+TEST(FrameExtractorRtp, AdjacentMarkedFragmentedPicturesHaveIndependentReceiveSpace)
+{
+    std::vector<std::vector<std::uint8_t>> packets;
+    std::uint16_t seq = 1;
+    for (unsigned picture = 1; picture <= 2; ++picture)
+    {
+        // Sixteen FU-A fragments make one 160 KiB slice.
+        for (unsigned i = 0; i < 16; ++i)
+        {
+            std::vector<std::uint8_t> fragment(2 + 10240, picture);
+            fragment[0] = 0x7c;
+            fragment[1] = 5 | (i == 0 ? 0x80 : 0) | (i == 15 ? 0x40 : 0);
+            packets.push_back(rtpPacket(seq++, picture * 3000, i == 15, fragment));
+        }
+    }
+    ExtractorHarness harness(H264_RTP_SDP);
+    const auto delivered = harness.runRtp(packets, 2);
+    ASSERT_EQ(delivered.size(), 2u);
+    for (unsigned i = 0; i < 2; ++i)
+    {
+        ASSERT_EQ(delivered[i].size(), 4 + 1 + 16 * 10240u);
+        EXPECT_EQ(delivered[i][4], 0x65);
+        EXPECT_TRUE(std::all_of(delivered[i].begin() + 5, delivered[i].end(),
+                                [i](unsigned char byte) { return byte == i + 1; }));
+    }
+}
+
+TEST(FrameExtractorRtp, SenderChangeAtTheSameTimestampStartsANewPicture)
+{
+    ExtractorHarness harness(H264_RTP_SDP);
+    auto next = rtpPacket(2, 3000, true, h264Slice(200, 0xb2));
+    next[11] = 0x79;
+    const auto delivered = harness.runRtp({rtpPacket(1, 3000, false, h264Slice(200, 0xa1)), next}, 2);
+    ASSERT_EQ(delivered.size(), 2u);
+    const auto sources = harness.sources();
+    ASSERT_EQ(sources.size(), 2u);
+    EXPECT_EQ(sources[0].timestamp, 3000u);
+    EXPECT_EQ(sources[0].ssrc, 0x12345678u);
+    EXPECT_EQ(sources[1].ssrc, 0x12345679u);
+}
+
+TEST(FrameExtractorRtp, SenderReportMidPicturePreservesItsOriginalClock)
+{
+    ExtractorHarness harness(H264_RTP_SDP);
+    const auto nal = h264Slice(200, 0xa1);
+    const auto delivered = harness.runRtp({rtpPacket(1, 3000, false, nal), rtpPacket(2, 3000, false, nal),
+                                           rtpPacket(3, 6000, true, nal)}, 2, 1);
+    ASSERT_EQ(delivered.size(), 2u);
+    EXPECT_EQ(delivered[0].size(), 2 * (4 + nal.size()));
+    const auto sources = harness.sources();
+    ASSERT_EQ(sources.size(), 2u);
+    EXPECT_EQ(sources[0].timestamp, 3000u);
+    EXPECT_FALSE(sources[0].synchronized);
+    EXPECT_EQ(sources[1].timestamp, 6000u);
+    EXPECT_TRUE(sources[1].synchronized);
+}
+
+TEST(FrameExtractorRtp, UdpReorderWindowControlsDeliveryAcrossASequenceGap)
+{
+    auto server = StreamServer::create("reorder", 0, 1354);
+    server->start(VideoCodec::H264, false);
+    for (unsigned window : {0u, 1000000u})
+    {
+        SCOPED_TRACE(window);
+        std::promise<unsigned short> port;
+        std::mutex mutex;
+        std::condition_variable ready;
+        std::vector<std::uint32_t> stamps;
+        auto client = StreamClient::create("reorder", server->url());
+        EXPECT_FALSE(client->rtpReorderWindowUs());
+        client->setRtpReorderWindowUs(window);
+        client->setSubsessionStartedHandler([&](VideoCodec, MediaSubsession* sub) { port.set_value(sub->clientPortNum()); });
+        client->setReceiveStreamDataHandler([&](VideoCodec, MediaSubsession*, const FrameDataPtr& frame) {
+            std::lock_guard lock{mutex};
+            stamps.push_back(frame->rtp_timestamp.value());
+            ready.notify_one();
+        });
+        client->connect();
+        auto assigned = port.get_future();
+        ASSERT_EQ(assigned.wait_for(5s), std::future_status::ready);
+        sockaddr_in to{};
+        to.sin_family = AF_INET;
+        to.sin_port = htons(assigned.get());
+        to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+        ASSERT_GE(fd, 0);
+        for (unsigned n : {1, 3, 2, 4})
+        {
+            const auto packet = rtpPacket(n, n * 3000, true, h264Slice(100, n));
+            EXPECT_EQ(::sendto(fd, packet.data(), packet.size(), 0, reinterpret_cast<sockaddr*>(&to), sizeof(to)),
+                      static_cast<ssize_t>(packet.size()));
+            std::this_thread::sleep_for(2ms);
+        }
+        ::close(fd);
+        {
+            std::unique_lock lock{mutex};
+            ASSERT_TRUE(ready.wait_for(lock, 5s, [&] { return !stamps.empty() && stamps.back() == 12000; }));
+            std::vector<std::uint32_t> expected{3000, 9000, 12000};
+            if (window)
+                expected.insert(expected.begin() + 1, 6000);
+            EXPECT_EQ(stamps, expected);
+        }
+        client->disconnect();
+    }
 }
