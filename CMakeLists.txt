@@ -170,6 +170,7 @@ add_library(
     src/graph_monitor.cpp
     src/host_override.cpp
     src/init.cpp
+    src/private_rtsp_auth.cpp
     src/stream_clock.cpp
     src/stream_client.cpp
     src/stream_decoder.cpp
@@ -316,6 +317,7 @@ if(BUILD_TESTING)
         test_stream_encoder
         test_roundtrip
         test_host_override
+        test_private_rtsp_auth
         test_graph_monitor
         test_topic_parameter
         test_codec_tables

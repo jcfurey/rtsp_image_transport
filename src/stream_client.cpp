@@ -21,12 +21,14 @@
 #include "stream_client.h"
 
 #include "frame_extractor.h"
+#include "private_rtsp_auth.h"
 #include "streaming_error.h"
 
 #include <GroupsockHelper.hh>
 #include <rclcpp/logging.hpp>
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <string>
@@ -115,6 +117,33 @@ void Live555Client::initiateSetup() noexcept
             handshake_started_ = true;
         }
         rearmTimeout();
+        // Credentials remain local to the receiving process, never in ROS
+        // URL topics or parameters. Scope them to configured endpoints only.
+        const char* auth_file = std::getenv("RTSP_IMAGE_TRANSPORT_AUTH_FILE");
+        const char* exact_url = std::getenv("RTSP_IMAGE_TRANSPORT_AUTH_URL");
+        const char* auth_base = std::getenv("RTSP_IMAGE_TRANSPORT_AUTH_BASE");
+        char last_digit = '9';
+        if (!auth_file)
+        {
+            // Compatibility with the original private six-camera deployment.
+            auth_file = std::getenv("NEOUSYS_RTSP_AUTH_FILE");
+            auth_base = std::getenv("NEOUSYS_RTSP_AUTH_BASE");
+            exact_url = nullptr;
+            last_digit = '5';
+        }
+        if (auth_file && matchesPrivateRtspUrl(sc->url(), exact_url ? exact_url : "",
+                                               auth_base ? auth_base : "", last_digit))
+        {
+            if (auto credentials = readPrivateRtspCredentials(auth_file))
+            {
+                Authenticator auth(credentials->username.c_str(), credentials->password.c_str());
+                // Live555 copies the authenticator for subsequent requests.
+                sendDescribeCommand(Live555Client::continueAfterDESCRIBE, &auth);
+                return;
+            }
+            RCLCPP_WARN(sc->logger(), "[%s] private RTSP credential file is unavailable or invalid",
+                        sc->topicName().c_str());
+        }
         sendDescribeCommand(Live555Client::continueAfterDESCRIBE);
     }
 }

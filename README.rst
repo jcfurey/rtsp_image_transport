@@ -28,6 +28,38 @@ The ``rtsp_image_transport`` plugin is compatible with many commercially
 available IP cameras. You can use the ``publish_rtsp_stream`` node to create an
 image topic with RTSP transport that reuses the existing RTSP stream.
 
+Private RTSP authentication
+===========================
+
+An RTSP URL may contain credentials, but publishing those credentials in a
+ROS String makes them visible to other DDS participants and recorded bags.
+For an authenticated external RTSP server, subscribers can instead read a
+local, owner-only credential file. The file contains exactly two nonempty
+lines (username, password), must be a regular file owned by the receiving
+process's effective user, and must not grant group or other permissions.
+Set its mode to 0600. The path and the endpoint scope are environment
+variables, not ROS parameters::
+
+  export RTSP_IMAGE_TRANSPORT_AUTH_FILE="$HOME/.config/rtsp/credentials"
+  export RTSP_IMAGE_TRANSPORT_AUTH_URL="rtsp://camera.example/stream"
+
+For a group of cameras sharing credentials, set
+``RTSP_IMAGE_TRANSPORT_AUTH_BASE`` instead (or in addition), to an exact URL
+prefix immediately followed by one decimal digit, 0 through 9::
+
+  export RTSP_IMAGE_TRANSPORT_AUTH_BASE="rtsp://camera.example:8555/camera"
+
+Only the exact configured URL or a single-digit endpoint under this literal
+base is eligible; arbitrary hosts and additional path/query suffixes are
+not matched. If no matching configuration is present, ordinary RTSP
+authentication behavior is unchanged. The old
+``NEOUSYS_RTSP_AUTH_FILE`` / ``NEOUSYS_RTSP_AUTH_BASE`` names remain supported
+when the new file variable is unset, limited to digits 0–5.
+
+Keep the credential file outside source control and use only trusted
+RTSP servers and network paths. RTSP authentication does not encrypt the
+video stream.
+
 ROS Image Topic to RTSP
 =======================
 
