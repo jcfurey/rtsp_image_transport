@@ -209,62 +209,64 @@ std::string hwDeviceName(AVHWDeviceType type)
     return name ? name : "unknown";
 }
 
-/* Hardware device contexts are shared process wide: opening one per stream
-   would create a separate GPU context per camera. The map also caches negative
-   results so that an unavailable device is probed only once. Keyed by device
-   path as well, so that machines with more than one GPU can address each. */
+/* Live decoders share a hardware context per device/path. Successful entries
+   are weak references: the last decoder releases its context before ROS
+   logging and the GPU driver are torn down. Retaining a strong static owner
+   can call FFmpeg's ROS log callback during process static destruction.
+   Negative results are cached as before. */
 std::shared_ptr<AVBufferRef> sharedHwDevice(AVHWDeviceType type, const std::string& device_path,
                                             const rclcpp::Logger& logger)
 {
+    struct CachedDevice
+    {
+        std::weak_ptr<AVBufferRef> active;
+        bool unavailable = false;
+    };
     /* Recursive because creating a QSV device asks for a VAAPI device below */
     static std::recursive_mutex mutex;
-    static std::map<std::pair<AVHWDeviceType, std::string>, std::shared_ptr<AVBufferRef>> cache;
+    static std::map<std::pair<AVHWDeviceType, std::string>, CachedDevice> cache;
 
     std::lock_guard<std::recursive_mutex> lock{mutex};
     const std::pair<AVHWDeviceType, std::string> key{type, device_path};
-    auto entry = cache.find(key);
-    if (entry == cache.end())
+    auto& entry = cache[key];
+    if (entry.unavailable)
+        return {};
+    if (auto active = entry.active.lock())
+        return active;
+
+    AVBufferRef* device = nullptr;
+    int result = AVERROR(ENOSYS);
+    const char* path = device_path.empty() ? nullptr : device_path.c_str();
     {
-        AVBufferRef* device = nullptr;
-        int result = AVERROR(ENOSYS);
-        const char* path = device_path.empty() ? nullptr : device_path.c_str();
+        /* A missing GPU is an expected outcome here, not something to
+           report to the user as an FFmpeg error. */
+        TemporaryAvLogLevel quiet(AV_LOG_PANIC);
+        /* On Linux, Quick Sync runs on top of VAAPI. The derived context
+           retains an FFmpeg reference to its parent device. */
+        if (type == AV_HWDEVICE_TYPE_QSV)
         {
-            /* A missing GPU is an expected outcome here, not something to
-               report to the user as an FFmpeg error. */
-            TemporaryAvLogLevel quiet(AV_LOG_PANIC);
-            /* On Linux, Quick Sync runs on top of VAAPI. Deriving the QSV
-               device from a VAAPI one reuses the context we may already have
-               open instead of opening the render node a second time, and keeps
-               both on the same adapter when a machine has several. */
-            if (type == AV_HWDEVICE_TYPE_QSV)
-            {
-                std::shared_ptr<AVBufferRef> vaapi = sharedHwDevice(AV_HWDEVICE_TYPE_VAAPI, device_path, logger);
-                if (vaapi)
-                    result = av_hwdevice_ctx_create_derived(&device, type, vaapi.get(), 0);
-            }
-            if (!device)
-                result = av_hwdevice_ctx_create(&device, type, path, nullptr, 0);
+            std::shared_ptr<AVBufferRef> vaapi = sharedHwDevice(AV_HWDEVICE_TYPE_VAAPI, device_path, logger);
+            if (vaapi)
+                result = av_hwdevice_ctx_create_derived(&device, type, vaapi.get(), 0);
         }
-        if (result < 0 || !device)
-        {
-            char errbuf[80];
-            RCLCPP_DEBUG(logger, "%s hardware device%s%s is unavailable: %s", hwDeviceName(type).c_str(),
-                         path ? " " : "", path ? path : "",
-                         av_make_error_string(errbuf, sizeof(errbuf), result));
-            av_buffer_unref(&device);
-        }
-        else
-        {
-            RCLCPP_INFO(logger, "opened %s device%s%s for hardware accelerated video decoding",
-                        hwDeviceName(type).c_str(), path ? " " : "", path ? path : "");
-        }
-        // Keep shared ownership while caching, including at static teardown.
-        // Raw AVBufferRef pointers here leaked every successfully opened GPU.
-        entry = cache.emplace(key, std::shared_ptr<AVBufferRef>(device, free_buffer)).first;
+        if (!device)
+            result = av_hwdevice_ctx_create(&device, type, path, nullptr, 0);
     }
-    if (!entry->second)
-        return std::shared_ptr<AVBufferRef>();
-    return entry->second;
+    if (result < 0 || !device)
+    {
+        char errbuf[80];
+        RCLCPP_DEBUG(logger, "%s hardware device%s%s is unavailable: %s", hwDeviceName(type).c_str(),
+                     path ? " " : "", path ? path : "",
+                     av_make_error_string(errbuf, sizeof(errbuf), result));
+        av_buffer_unref(&device);
+        entry.unavailable = true;
+        return {};
+    }
+    RCLCPP_INFO(logger, "opened %s device%s%s for hardware accelerated video decoding",
+                hwDeviceName(type).c_str(), path ? " " : "", path ? path : "");
+    auto active = std::shared_ptr<AVBufferRef>(device, free_buffer);
+    entry.active = active;
+    return active;
 }
 
 /* Reports whether the decoder can be driven by the given hardware device, and
