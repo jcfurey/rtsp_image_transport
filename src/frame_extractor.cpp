@@ -148,6 +148,7 @@ void FrameExtractor::finishAccessUnit(StreamClient& client)
     {
         // A camera may supply its decoder configuration only in SDP.
         access_unit_ = parameter_sets_;
+        discontinuity_pending_ = true;
     }
     else
     {
@@ -158,6 +159,8 @@ void FrameExtractor::finishAccessUnit(StreamClient& client)
             frame->rtp_timestamp = rtp_timestamp_;
             frame->rtp_ssrc = ssrc_;
             frame->rtcp_synchronized = rtcp_synchronized_;
+            frame->discontinuity = discontinuity_pending_;
+            discontinuity_pending_ = false;
             client.receiveStreamData(codec_, subsession_, frame);
         }
         access_unit_.clear();
@@ -214,6 +217,11 @@ void FrameExtractor::deliverNalUnit(StreamClient& client, unsigned frameSize, un
         finishAccessUnit(client);
     if (!have_picture_)
     {
+        if (ssrc_ && ssrc && ssrc != ssrc_)
+        {
+            discontinuity_pending_ = true;
+            access_unit_ = parameter_sets_;
+        }
         if (!frameSize && !numTruncatedBytes)
             return;
         have_picture_ = true;

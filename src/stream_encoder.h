@@ -31,6 +31,9 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <map>
+#include <optional>
+#include <vector>
 
 extern "C"
 {
@@ -80,6 +83,15 @@ public:
     bool hwAccel() const noexcept;
     VideoCodec codec() const noexcept;
     std::size_t encodeVideo(const sensor_msgs::msg::Image& image);
+    // FFmpeg packet boundaries, not one group per encodeVideo() invocation.
+    // Keep capture metadata associated with the input PTS through encoder delay.
+    struct EncodedAccessUnit
+    {
+        std::vector<FrameDataPtr> nals;
+        rclcpp::Time stamp;
+        std::string frame_id;
+    };
+    std::optional<EncodedAccessUnit> nextAccessUnit() noexcept;
     FrameDataPtr nextPacket() noexcept;
     AVCodecContext* context() noexcept;
     /* Presentation time stamp of the most recent frame, in the encoder time
@@ -107,7 +119,13 @@ private:
     std::shared_ptr<SwsContext> sws_;
     rclcpp::Time last_ts_;
     std::int64_t last_pts_;
-    std::deque<FrameDataPtr> packets_;
+    struct InputMetadata
+    {
+        rclcpp::Time stamp;
+        std::string frame_id;
+    };
+    std::map<std::int64_t, InputMetadata> pending_inputs_;
+    std::deque<EncodedAccessUnit> access_units_;
 };
 
 }  // namespace rtsp_image_transport

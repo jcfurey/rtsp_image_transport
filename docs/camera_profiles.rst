@@ -160,7 +160,8 @@ not itself remove capture, encoding, or playback queues.
 Common transport settings
 -------------------------
 
-All profiles accept ``composed``, ``framerate``, ``bitrate``, ``rtsp_port``,
+All profiles accept ``publish_compressed_video`` for source-side bag recording
+(see `recording and replay <video_recording.rst>`_), ``composed``, ``framerate``, ``bitrate``, ``rtsp_port``,
 ``camera_namespace``, ``camera_name``, ``decode``, ``rtp_over_tcp``, ``rtp_reorder_window_us``,
 ``low_latency``, ``max_latency``, ``timestamp_source``, ``frame_id``, and
 ``driver_params_file``. ``max_latency`` controls the optional ROS decoder's

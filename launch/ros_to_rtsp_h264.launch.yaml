@@ -49,12 +49,34 @@ launch:
         Shortening it costs bandwidth and lets a client joining mid-stream
         start sooner and may reduce recovery time.
 
+  - arg:
+      name: publish_compressed_video
+      default: 'false'
+      description: Publish H.264/H.265 access units as sensor_msgs/CompressedImage
+  - arg:
+      name: compressed_video_topic
+      default: ''
+      description: Video recording topic (empty = corresponding rtsp_video topic)
+  - arg:
+      name: compressed_video_reliable
+      default: 'true'
+      description: Reliable rather than best-effort recording topic QoS
+
   - node:
       pkg: image_transport
       exec: republish
       name: image_to_rtsp_h264
       output: screen
       param:
+        - name: out.rtsp.publish_compressed_video
+          value: $(var publish_compressed_video)
+          type: bool
+        - name: out.rtsp.compressed_video_topic
+          value: $(var compressed_video_topic)
+          type: str
+        - name: out.rtsp.compressed_video_reliable
+          value: $(var compressed_video_reliable)
+          type: bool
         - name: in_transport
           value: raw
         - name: out_transport

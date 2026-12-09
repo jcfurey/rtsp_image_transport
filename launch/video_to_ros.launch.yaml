@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: Apache-2.0
+# Decode recorded video messages through the standard image_transport API.
+launch:
+  - arg:
+      name: input_topic
+      default: /camera/image/rtsp_video
+  - arg:
+      name: output_topic
+      default: /camera/image_decoded
+  - arg:
+      name: use_hw_decoder
+      default: 'true'
+  - arg:
+      name: reliability
+      default: reliable
+  - node:
+      pkg: image_transport
+      exec: republish
+      name: video_to_ros
+      output: screen
+      param:
+        - name: in_transport
+          value: rtsp_video
+        - name: out_transport
+          value: raw
+        - name: in.rtsp_video.use_hw_decoder
+          value: $(var use_hw_decoder)
+          type: bool
+        - name: qos_overrides.$(var input_topic).subscription.reliability
+          value: $(var reliability)
+          type: str
+        - name: qos_overrides.$(var input_topic).subscription.depth
+          value: 32
+        - name: qos_overrides.$(var input_topic).subscription.durability
+          value: volatile
+        - name: qos_overrides.$(var input_topic).subscription.history
+          value: keep_last
+      remap:
+        - from: in/rtsp_video
+          to: $(var input_topic)
+        - from: out
+          to: $(var output_topic)

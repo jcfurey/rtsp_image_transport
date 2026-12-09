@@ -48,6 +48,7 @@ namespace rtsp_image_transport
 class StreamClient;
 class StreamDecoder;
 class TimingPublisher;
+class CompressedVideoPublisher;
 
 class RTSP_IMAGE_TRANSPORT_EXPORT SubscriberPlugin : public image_transport::SubscriberPlugin
 {
@@ -119,6 +120,8 @@ private:
     std::shared_ptr<CallbackGate> callback_gate_ = std::make_shared<CallbackGate>();
     rclcpp::Subscription<std_msgs::msg::String>::SharedPtr url_subscription_;
     std::unique_ptr<TimingPublisher> timing_publisher_;
+    std::unique_ptr<CompressedVideoPublisher> video_publisher_;
+    std::atomic<std::shared_ptr<const std::string>> video_frame_id_{std::make_shared<const std::string>()};
     std::uint64_t timing_ingress_id_ = 0;
     bool shutdown_ = false;
     bool session_finished_ = false;

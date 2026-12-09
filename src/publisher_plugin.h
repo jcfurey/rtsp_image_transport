@@ -42,6 +42,7 @@ namespace rtsp_image_transport
 class StreamEncoder;
 class StreamServer;
 class GraphMonitor;
+class CompressedVideoPublisher;
 
 class RTSP_IMAGE_TRANSPORT_EXPORT PublisherPlugin
     : public image_transport::SimplePublisherPlugin<std_msgs::msg::String>,
@@ -53,6 +54,7 @@ public:
     void shutdown() override;
 
     std::string getTransportName() const override;
+    std::size_t getNumSubscribers() const override;
 
 protected:
 #if !RTSP_IMAGE_TRANSPORT_USES_NODE_INTERFACES
@@ -75,7 +77,7 @@ private:
 
     void setupParameters(const rclcpp::node_interfaces::NodeParametersInterface::SharedPtr& node_parameters);
     static rcl_interfaces::msg::SetParametersResult validateParameters(
-        const std::vector<rclcpp::Parameter>& parameters, const std::string& codec_parameter);
+        const std::vector<rclcpp::Parameter>& parameters, const std::string& codec_parameter, bool video_enabled = false);
     void setupMatchedCallback(rclcpp::PublisherOptions& options);
     void setupDemandMonitor(DemandInterfaces node_interfaces);
     void onPublisherMatched(rclcpp::MatchedInfo& info);
@@ -99,8 +101,10 @@ private:
     rclcpp::PublisherMatchedCallbackType source_demand_callback_;
     std::mutex demand_state_mutex_, demand_callback_mutex_;
     std::size_t ros_subscriber_count_ = 0;
-    bool rtsp_client_active_ = false;
+    bool video_demand_active_ = false;
     mutable std::unique_ptr<StreamEncoder> encoder_;
+    std::unique_ptr<CompressedVideoPublisher> video_publisher_;
+    bool encodingDemand() const; // caller holds mutex_
     /* Maps ROS image stamps onto the wall clock timeline RTP and RTCP expect.
        Deliberately a system clock rather than the node clock, which may be
        simulated. */

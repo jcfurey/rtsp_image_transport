@@ -38,6 +38,14 @@ class CameraLaunch(unittest.TestCase):
         self.assertEqual(config['parameters'][0]['output_encoding'], 'rgb8')
         self.assertFalse(config['composed'])
 
+    def test_profiles_offer_recording_on_the_standard_video_topic(self):
+        for kind in CAMERA.PROFILES:
+            config = CAMERA._configuration(context(kind, publish_compressed_video='true'))
+            params = config['encoder_parameters']
+            self.assertTrue(params['out.rtsp.publish_compressed_video'])
+            self.assertEqual(params['out.rtsp.compressed_video_topic'],
+                             config['encoded'] + '_video')
+
     def test_realsense_routes_private_color_topic_and_disables_unused_streams(self):
         config = CAMERA._configuration(context('realsense', serial_number='123456789', color_format='YUYV'))
         params = config['parameters'][0]

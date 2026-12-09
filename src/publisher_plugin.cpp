@@ -21,6 +21,7 @@
 #include "publisher_plugin.h"
 
 #include "init.h"
+#include "compressed_video_publisher.h"
 #include "stream_encoder.h"
 #include "stream_server.h"
 #include "streaming_error.h"
@@ -147,20 +148,33 @@ void PublisherPlugin::shutdown()
         std::lock_guard<std::mutex> state_lock{demand_state_mutex_};
         source_demand_callback_ = {};
         ros_subscriber_count_ = 0;
-        rtsp_client_active_ = false;
+        video_demand_active_ = false;
     }
-    SuperClass::shutdown();
     if (graph_monitor_)
         graph_monitor_->removeListener(this);
     graph_monitor_.reset();
     std::lock_guard<std::mutex> lock{mutex_};
+    SuperClass::shutdown();
     server_.reset();
     encoder_.reset();
+    video_publisher_.reset();
 }
 
 std::string PublisherPlugin::getTransportName() const
 {
     return "rtsp";
+}
+
+std::size_t PublisherPlugin::getNumSubscribers() const
+{
+    std::lock_guard lock{mutex_};
+    return SuperClass::getNumSubscribers() + (video_publisher_ && video_publisher_->hasSubscribers() ? 1 : 0);
+}
+
+bool PublisherPlugin::encodingDemand() const
+{
+    return server_ && !failed_ && (server_->hasActiveStreams() || server_->needsCodecParameters() ||
+                                  (video_publisher_ && video_publisher_->hasSubscribers()));
 }
 
 #if !RTSP_IMAGE_TRANSPORT_USES_NODE_INTERFACES
@@ -197,9 +211,15 @@ void PublisherPlugin::advertiseImpl(rclcpp::Node* node, const std::string& base_
     node_param_ = rclcpp::node_interfaces::get_node_parameters_interface(node);
     param_base_name_ = topicParameterBase(*node, base_topic, getTransportName());
     setupParameters(node_param_.lock());
+    video_publisher_ = createVideoMirror(node_param_.lock(), node->get_node_topics_interface(),
+                                        param_base_name_, getTopic(), logger_);
+    if (video_publisher_ &&
+        (!compressedVideoFormat(parseCodec(node->get_parameter(param_base_name_ + ".codec").as_string())) ||
+         node->get_parameter(param_base_name_ + ".intra_refresh").as_bool()))
+        throw std::invalid_argument("compressed video recording requires H.264/H.265 and periodic keyframes");
     param_validate_handle_ = node->add_on_set_parameters_callback(
-        [codec_parameter = param_base_name_ + ".codec"](const std::vector<rclcpp::Parameter>& parameters)
-        { return validateParameters(parameters, codec_parameter); });
+        [codec_parameter = param_base_name_ + ".codec", video_enabled = bool(video_publisher_)](const std::vector<rclcpp::Parameter>& parameters)
+        { return validateParameters(parameters, codec_parameter, video_enabled); });
     param_cb_handle_ = node->add_post_set_parameters_callback(callback_gate_->wrap(
         [this](const std::vector<rclcpp::Parameter>& parameters)
         {
@@ -241,9 +261,15 @@ void PublisherPlugin::advertiseImpl(image_transport::RequiredInterfaces node_int
     node_param_ = node_parameters;
     param_base_name_ = topicParameterBase(node_base->get_namespace(), base_topic, getTransportName());
     setupParameters(node_parameters);
+    video_publisher_ = createVideoMirror(node_parameters, node_interfaces.get_node_topics_interface(),
+                                        param_base_name_, getTopic(), logger_);
+    if (video_publisher_ &&
+        (!compressedVideoFormat(parseCodec(node_parameters->get_parameter(param_base_name_ + ".codec").as_string())) ||
+         node_parameters->get_parameter(param_base_name_ + ".intra_refresh").as_bool()))
+        throw std::invalid_argument("compressed video recording requires H.264/H.265 and periodic keyframes");
     param_validate_handle_ = node_parameters->add_on_set_parameters_callback(
-        [codec_parameter = param_base_name_ + ".codec"](const std::vector<rclcpp::Parameter>& parameters)
-        { return validateParameters(parameters, codec_parameter); });
+        [codec_parameter = param_base_name_ + ".codec", video_enabled = bool(video_publisher_)](const std::vector<rclcpp::Parameter>& parameters)
+        { return validateParameters(parameters, codec_parameter, video_enabled); });
     param_cb_handle_ = node_parameters->add_post_set_parameters_callback(callback_gate_->wrap(
         [this](const std::vector<rclcpp::Parameter>& parameters)
         {
@@ -254,7 +280,7 @@ void PublisherPlugin::advertiseImpl(image_transport::RequiredInterfaces node_int
     setupDemandMonitor(DemandInterfaces(node_interfaces));
 
     RCLCPP_INFO(logger_,
-                "[%s] using image_transport node-interface API; RTSP client state will control encoder shutdown",
+                "[%s] using image_transport node-interface API; video demand will control encoder shutdown",
                 topic_name_.c_str());
 }
 #endif
@@ -276,7 +302,7 @@ void PublisherPlugin::setupMatchedCallback(rclcpp::PublisherOptions& options)
         std::lock_guard<std::mutex> lock{demand_state_mutex_};
         source_demand_callback_ = std::move(options.event_callbacks.matched_callback);
         ros_subscriber_count_ = 0;
-        rtsp_client_active_ = false;
+        video_demand_active_ = false;
     }
     if (source_demand_callback_)
         options.event_callbacks.matched_callback =
@@ -285,10 +311,10 @@ void PublisherPlugin::setupMatchedCallback(rclcpp::PublisherOptions& options)
 
 void PublisherPlugin::setupDemandMonitor(DemandInterfaces node_interfaces)
 {
-    /* Normal camera publishers do not install a matched callback and already
-       receive images continuously, so they need neither this timer nor its
-       100 Hz mutex check. image_transport republish does install one. */
-    if (!source_demand_callback_)
+    /* A normal camera publisher may not install a matched callback. With
+       recording enabled, still monitor demand to release the encoder even
+       if the camera stops calling publish as its recorder disconnects. */
+    if (!source_demand_callback_ && !video_publisher_)
         return;
     auto node_base = node_interfaces.get_node_base_interface();
     auto node_timers = node_interfaces.get_node_timers_interface();
@@ -317,7 +343,7 @@ void PublisherPlugin::forwardDemand(rclcpp::MatchedInfo info)
     {
         std::lock_guard<std::mutex> state_lock{demand_state_mutex_};
         callback = source_demand_callback_;
-        info.current_count = ros_subscriber_count_ + (rtsp_client_active_ ? 1 : 0);
+        info.current_count = ros_subscriber_count_ + (video_demand_active_ ? 1 : 0);
     }
     if (callback)
         callback(info);
@@ -325,22 +351,22 @@ void PublisherPlugin::forwardDemand(rclcpp::MatchedInfo info)
 
 void PublisherPlugin::updateDemand()
 {
-    bool rtsp_active = false;
+    bool video_active = false;
     {
         std::lock_guard<std::mutex> lock{mutex_};
-        rtsp_active = server_ && !failed_ && (server_->hasActiveStreams() || server_->needsCodecParameters());
+        video_active = encodingDemand();
     }
-    const std::size_t ros_subscribers = getNumSubscribers();
+    const std::size_t ros_subscribers = SuperClass::getNumSubscribers();
 
     std::size_t old_combined = 0, new_combined = 0;
     {
         std::lock_guard<std::mutex> lock{demand_state_mutex_};
-        if (rtsp_active == rtsp_client_active_ && ros_subscribers == ros_subscriber_count_)
+        if (video_active == video_demand_active_ && ros_subscribers == ros_subscriber_count_)
             return;
-        old_combined = ros_subscriber_count_ + (rtsp_client_active_ ? 1 : 0);
-        rtsp_client_active_ = rtsp_active;
+        old_combined = ros_subscriber_count_ + (video_demand_active_ ? 1 : 0);
+        video_demand_active_ = video_active;
         ros_subscriber_count_ = ros_subscribers;
-        new_combined = ros_subscriber_count_ + (rtsp_client_active_ ? 1 : 0);
+        new_combined = ros_subscriber_count_ + (video_demand_active_ ? 1 : 0);
     }
 
     rclcpp::MatchedInfo info{};
@@ -348,24 +374,24 @@ void PublisherPlugin::updateDemand()
     info.total_count_change = info.current_count_change > 0 ? info.current_count_change : 0;
     forwardDemand(info);
 
-    if (rtsp_active)
+    if (video_active)
     {
-        RCLCPP_DEBUG(logger_, "[%s] RTSP client connected; requesting source images", topic_name_.c_str());
+        RCLCPP_DEBUG(logger_, "[%s] video consumer connected; requesting source images", topic_name_.c_str());
     }
     else
     {
         std::lock_guard<std::mutex> lock{mutex_};
-        if (encoder_ && (!server_ || !(server_->hasActiveStreams() || server_->needsCodecParameters())))
+        if (encoder_ && !encodingDemand())
         {
-            RCLCPP_INFO(logger_, "[%s] stop encoding for disconnected RTSP clients", topic_name_.c_str());
+            RCLCPP_INFO(logger_, "[%s] stop encoding without video consumers", topic_name_.c_str());
             encoder_.reset();
         }
-        RCLCPP_DEBUG(logger_, "[%s] last RTSP client disconnected; releasing source images", topic_name_.c_str());
+        RCLCPP_DEBUG(logger_, "[%s] last video consumer disconnected; releasing source images", topic_name_.c_str());
     }
 }
 
 rcl_interfaces::msg::SetParametersResult PublisherPlugin::validateParameters(
-    const std::vector<rclcpp::Parameter>& parameters, const std::string& codec_parameter)
+    const std::vector<rclcpp::Parameter>& parameters, const std::string& codec_parameter, bool video_enabled)
 {
     /* Checked before the change is accepted. An unknown codec used to be
        reported as a successful parameter change and then stopped the stream
@@ -374,6 +400,13 @@ rcl_interfaces::msg::SetParametersResult PublisherPlugin::validateParameters(
     result.successful = true;
     for (const rclcpp::Parameter& parameter : parameters)
     {
+        if (video_enabled && parameter.get_name() == codec_parameter.substr(0, codec_parameter.size() - 6) + ".intra_refresh" &&
+            parameter.get_type() == rclcpp::ParameterType::PARAMETER_BOOL && parameter.as_bool())
+        {
+            result.successful = false;
+            result.reason = "compressed video recording requires periodic keyframes";
+            return result;
+        }
         if (parameter.get_name() != codec_parameter)
             continue;
         if (parameter.get_type() != rclcpp::ParameterType::PARAMETER_STRING ||
@@ -381,6 +414,13 @@ rcl_interfaces::msg::SetParametersResult PublisherPlugin::validateParameters(
         {
             result.successful = false;
             result.reason = "unknown codec; supported values are: " + knownCodecNames();
+            return result;
+        }
+        if (video_enabled && !compressedVideoFormat(parseCodec(parameter.as_string())))
+        {
+            result.successful = false;
+            result.reason = "compressed video recording supports H.264/H.265";
+            return result;
         }
     }
     return result;
@@ -533,7 +573,7 @@ void PublisherPlugin::publish(const sensor_msgs::msg::Image& image, const Publis
             publisher->publish(std::move(url));
             update_url_ = false;
         }
-        if (!(server_->hasActiveStreams() || server_->needsCodecParameters()))
+        if (!encodingDemand())
         {
             // We need to call publish_fn at least once more after
             // the last client has disconnected, or the ROS topic networking
@@ -566,6 +606,7 @@ void PublisherPlugin::publish(const sensor_msgs::msg::Image& image, const Publis
         }
         if (!encoder_)
         {
+            if (video_publisher_) video_publisher_->reset();
             encoder_ = std::make_unique<StreamEncoder>(config_->codec,
                                                        config_->use_hw_encoder && !hardware_failed_, logger_);
             encoder_->setBitrate(config_->target_bitrate);
@@ -586,33 +627,32 @@ void PublisherPlugin::publish(const sensor_msgs::msg::Image& image, const Publis
                                  topic_name_.c_str());
         if (encoder_->encodeVideo(image) > 0)
         {
-            /* RTP and RTCP need wall clock presentation times. ROS time is not
-               that: under simulation it starts near zero, and a looping bag
-               sends it backwards.
-
-               Mapped once per image, and every packet of the image gets the
-               result. One picture leaves the encoder as several NAL units —
-               parameter sets ahead of a key frame, one per slice under x264's
-               slice-max-size — all carrying the image stamp, and StreamClock
-               takes a repeated stamp for a clock jump and steps a millisecond
-               past it. Mapping each NAL unit on its own therefore ran the RTP
-               timeline ahead of real time by a millisecond per extra NAL unit,
-               and players, which pace display by those time stamps, fell
-               further behind the longer they watched. */
-            const rclcpp::Time wall_now = system_clock_->now();
-            const std::uint64_t reanchors_before = stream_clock_.reanchorCount();
-            const rclcpp::Time presentation = stream_clock_.toWallClock(rclcpp::Time(image.header.stamp), wall_now);
-            std::vector<FrameDataPtr> access_unit;
-            while (FrameDataPtr data = encoder_->nextPacket())
+            while (auto unit = encoder_->nextAccessUnit())
             {
-                data->setStamp(presentation);
-                access_unit.push_back(std::move(data));
+                // Bag timestamps are the original source timestamps, not the
+                // monotonic wall-clock timeline synthesized for RTP.
+                if (video_publisher_)
+                {
+                    try
+                    {
+                        video_publisher_->enqueueNals(config_->codec, unit->nals, unit->stamp, unit->frame_id);
+                    }
+                    catch (const std::exception& e)
+                    {
+                        video_publisher_->reset();
+                        RCLCPP_WARN_THROTTLE(logger_, *steady_clock_, 5000, "Compressed video enqueue failed: %s", e.what());
+                    }
+                }
+                const std::uint64_t reanchors_before = stream_clock_.reanchorCount();
+                const auto presentation = stream_clock_.toWallClock(unit->stamp, system_clock_->now());
+                for (const auto& nal : unit->nals)
+                    nal->setStamp(presentation);
+                server_->sendAccessUnit(unit->nals);
+                if (stream_clock_.reanchorCount() != reanchors_before)
+                    RCLCPP_INFO_THROTTLE(logger_, *steady_clock_, 10000,
+                                         "[%s] image time stamps jumped, re-anchoring the RTP timeline",
+                                         topic_name_.c_str());
             }
-            server_->sendAccessUnit(access_unit);
-            if (stream_clock_.reanchorCount() != reanchors_before)
-                RCLCPP_INFO_THROTTLE(logger_, *steady_clock_, 10000,
-                                     "[%s] image time stamps jumped, re-anchoring the RTP timeline",
-                                     topic_name_.c_str());
         }
     }
     catch (const InvalidImageError& e)
@@ -638,8 +678,7 @@ void PublisherPlugin::publish(const sensor_msgs::msg::Image& image, const Publis
 void PublisherPlugin::onGraphChange()
 {
     std::lock_guard<std::mutex> lock{mutex_};
-    if (getNumSubscribers() == 0 && encoder_ && server_ &&
-        !(server_->hasActiveStreams() || server_->needsCodecParameters()))
+    if (SuperClass::getNumSubscribers() == 0 && encoder_ && !encodingDemand())
     {
         RCLCPP_INFO(logger_, "[%s] stop encoding for %s", topic_name_.c_str(), server_->url().c_str());
         encoder_.reset();

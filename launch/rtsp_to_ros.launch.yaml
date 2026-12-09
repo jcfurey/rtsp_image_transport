@@ -89,12 +89,34 @@ launch:
         because the transport looks healthy. A second stall retries the session if
         reconnect_policy permits failure retries (0 seconds disables the watchdog).
 
+  - arg:
+      name: publish_compressed_video
+      default: 'false'
+      description: Publish H.264/H.265 access units as sensor_msgs/CompressedImage
+  - arg:
+      name: compressed_video_topic
+      default: ''
+      description: Video recording topic (empty = corresponding rtsp_video topic)
+  - arg:
+      name: compressed_video_reliable
+      default: 'true'
+      description: Reliable rather than best-effort recording topic QoS
+
   - node:
       pkg: image_transport
       exec: republish
       name: rtsp_to_image
       output: screen
       param:
+        - name: in.rtsp.publish_compressed_video
+          value: $(var publish_compressed_video)
+          type: bool
+        - name: in.rtsp.compressed_video_topic
+          value: $(var compressed_video_topic)
+          type: str
+        - name: in.rtsp.compressed_video_reliable
+          value: $(var compressed_video_reliable)
+          type: bool
         - name: in_transport
           value: rtsp
         - name: out_transport

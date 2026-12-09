@@ -1,0 +1,7 @@
+<library path="rtsp_image_transport">
+    <transport_name>rtsp_video</transport_name>
+    <message_type>sensor_msgs/msg/CompressedImage</message_type>
+    <class name="image_transport/rtsp_video_sub" type="rtsp_image_transport::VideoSubscriberPlugin" base_class_type="image_transport::SubscriberPlugin">
+        <description>Decodes recorded H.264/H.265 compressed video access units</description>
+    </class>
+</library>

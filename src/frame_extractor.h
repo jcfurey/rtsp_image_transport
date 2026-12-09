@@ -74,6 +74,7 @@ private:
     bool warned_at_limit_ = false;
     bool have_picture_ = false;
     bool discarding_access_unit_ = false;
+    bool discontinuity_pending_ = false;
     // Capture the first NAL's presentation time and matching RTP observations.
     timeval presentation_time_{};
     std::optional<std::uint32_t> rtp_timestamp_, ssrc_;

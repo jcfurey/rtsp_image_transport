@@ -21,6 +21,7 @@
 #include "subscriber_plugin.h"
 
 #include "init.h"
+#include "compressed_video_publisher.h"
 #include "reconnect_policy.h"
 #include "stream_client.h"
 #include "stream_decoder.h"
@@ -221,6 +222,7 @@ void SubscriberPlugin::disconnectClient()
     // may hold the last shared_ptr and keep invoking handlers after it returns.
     if (client_)
         client_->disconnect();
+    if (video_publisher_) video_publisher_->reset();
     session_finished_ = false;
     std::lock_guard<std::mutex> lock{queue_mutex_};
     pending_events_.clear();
@@ -255,6 +257,7 @@ void SubscriberPlugin::shutdown()
     clearQueuedFrames();
     url_subscription_.reset();
     timing_publisher_.reset();
+    video_publisher_.reset();
     clock_source_.reset();
 }
 
@@ -343,6 +346,8 @@ void SubscriberPlugin::subscribeImpl(rclcpp::Node* node, const std::string& base
     failed_ = false;
     param_base_name_ = topicParameterBase(*node, base_topic, getTransportName());
     setupParameters(node_param_.lock());
+    video_publisher_ = createVideoMirror(node_param_.lock(), node->get_node_topics_interface(),
+                                        param_base_name_, getTopic(), logger_);
     param_cb_handle_ = node_param_.lock()->add_post_set_parameters_callback(callback_gate_->wrap(
         [this](const std::vector<rclcpp::Parameter>& parameters)
         {
@@ -401,6 +406,8 @@ void SubscriberPlugin::subscribeImpl(image_transport::RequiredInterfaces node_in
     param_base_name_ = topicParameterBase(node_base->get_namespace(), base_topic, getTransportName());
 
     setupParameters(node_parameters);
+    video_publisher_ = createVideoMirror(node_parameters, topics_interface, param_base_name_,
+                                        getTopic(), logger_);
     param_cb_handle_ = node_parameters->add_post_set_parameters_callback(callback_gate_->wrap(
         [this](const std::vector<rclcpp::Parameter>& parameters)
         {
@@ -474,6 +481,8 @@ void SubscriberPlugin::internalCallback(const std_msgs::msg::String::ConstShared
 void SubscriberPlugin::subsessionStarted(VideoCodec codec, MediaSubsession* subsession)
 {
     old_lag_ = rclcpp::Duration(0, 0);
+    if (video_publisher_ && !compressedVideoFormat(codec))
+        RCLCPP_WARN(logger_, "[%s] compressed recording does not support %s", topic_name_.c_str(), videoCodecName(codec).c_str());
     RCLCPP_DEBUG(logger_, "[%s] setting up decoder for %s", topic_name_.c_str(), videoCodecName(codec).c_str());
     auto decoder = std::make_shared<StreamDecoder>(codec, config_->decoder, logger_);
     RCLCPP_INFO(logger_, "[%s] start decoding %s with %s from %s", topic_name_.c_str(),
@@ -538,6 +547,18 @@ void SubscriberPlugin::receiveDataStream(VideoCodec codec, MediaSubsession* subs
         /* The RTP presentation time is the sender's wall clock, which says
            nothing about the node's time base when that is simulated. */
         data->setStamp(clock_->now());
+    }
+    if (video_publisher_)
+    {
+        try
+        {
+            video_publisher_->enqueue(codec, data, data->stamp(), *video_frame_id_.load());
+        }
+        catch (const std::exception& e)
+        {
+            video_publisher_->reset();
+            RCLCPP_WARN_THROTTLE(logger_, *steady_clock_, 5000, "Compressed video enqueue failed: %s", e.what());
+        }
     }
     pushFrame(data, received_at);
     if (notify_frame_)
@@ -748,6 +769,7 @@ void SubscriberPlugin::updateParameters()
                                         new_config.reconnect_maxwait != config_->reconnect_maxwait;
     *config_ = new_config;
     timestamp_source_.store(config_->timestamp_source);
+    if (video_publisher_) video_frame_id_.store(std::make_shared<const std::string>(config_->frame_id));
     {
         std::lock_guard<std::mutex> lock{queue_mutex_};
         bound_queue_ = config_->max_latency > 0ms;

@@ -162,6 +162,7 @@ math(
 # should not end up in this package's exported interface.
 add_library(
     ${PROJECT_NAME}_core STATIC
+    src/compressed_video_publisher.cpp
     src/event_loop.cpp
     src/frame_data.cpp
     src/frame_fill.cpp
@@ -177,6 +178,7 @@ add_library(
     src/stream_encoder.cpp
     src/stream_server.cpp
     src/timing_publisher.cpp
+    src/video_access_unit.cpp
     src/video_codec.cpp
 )
 set_target_properties(
@@ -231,7 +233,7 @@ target_link_libraries(rtsp_camera_proxy live555::liveMedia)
 # ament_auto target declared after it, and exporting it as a linkable library
 # would be wrong in any case.
 add_library(
-    ${PROJECT_NAME} MODULE src/publisher_plugin.cpp src/subscriber_plugin.cpp
+    ${PROJECT_NAME} MODULE src/publisher_plugin.cpp src/subscriber_plugin.cpp src/video_subscriber_plugin.cpp
 )
 generate_export_header(${PROJECT_NAME})
 set_target_properties(
@@ -243,6 +245,15 @@ target_link_libraries(
                             image_transport::image_transport
                             pluginlib::pluginlib
 )
+
+# Standalone RTSP recording component (no additional message package).
+add_library(${PROJECT_NAME}_video_nodes SHARED src/video_nodes.cpp)
+target_link_libraries(${PROJECT_NAME}_video_nodes PRIVATE ${PROJECT_NAME}_core rclcpp_components::component)
+rclcpp_components_register_node(${PROJECT_NAME}_video_nodes
+    PLUGIN "rtsp_image_transport::RtspToVideo" EXECUTABLE rtsp_to_video)
+install(TARGETS ${PROJECT_NAME}_video_nodes LIBRARY DESTINATION lib)
+# The generated standalone executable dlopens the component by library name.
+ament_environment_hooks("${ament_cmake_package_templates_ENVIRONMENT_HOOK_LIBRARY_PATH}")
 
 install(TARGETS ${PROJECT_NAME} LIBRARY DESTINATION lib)
 install(PROGRAMS scripts/play_rtsp DESTINATION lib/${PROJECT_NAME})
@@ -257,6 +268,8 @@ install(FILES
         launch/ros_to_rtsp_h264.launch.yaml
         launch/ros_to_rtsp_h265.launch.yaml
         launch/rtsp_to_ros.launch.yaml
+        launch/rtsp_to_video.launch.yaml
+        launch/video_to_ros.launch.yaml
         DESTINATION share/${PROJECT_NAME}/launch)
 
 # Measurement programs. Off by default: they take minutes, some need a lossy
@@ -301,11 +314,16 @@ endif()
 
 # Tests
 if(BUILD_TESTING)
-    ament_auto_find_test_dependencies()
+    # The recording test uses rosbag2's Python/CLI plugins, not its C++
+    # storage libraries. Do not auto-link those runtime test dependencies.
+    find_package(ament_cmake_gtest REQUIRED)
+    find_package(ament_cmake_pytest REQUIRED)
+    find_package(rosgraph_msgs REQUIRED)
     ament_add_pytest_test(test_camera_launch test/test_camera_launch.py TIMEOUT 30)
 
     set(unit_tests
         test_video_codec
+        test_video_access_unit
         test_event_loop
         test_stream_clock
         test_time_handling
@@ -342,12 +360,16 @@ if(BUILD_TESTING)
     # and executable tests publish topics with the same names, and a fixed
     # ROS_DOMAIN_ID would also collide with a second build testing at once.
     find_package(ament_cmake_ros REQUIRED)
+    ament_add_ros_isolated_pytest_test(test_video_recording test/test_video_recording.py TIMEOUT 240)
     set(isolated_runner RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py")
 
     foreach(test_name IN LISTS unit_tests)
         ament_auto_add_gtest(${test_name} test/${test_name}.cpp ${isolated_runner} TIMEOUT 180)
         if(TARGET ${test_name})
             target_link_libraries(${test_name} ${PROJECT_NAME}_core)
+            if(test_name STREQUAL "test_sim_time")
+                target_link_libraries(${test_name} ${rosgraph_msgs_TARGETS})
+            endif()
             if(test_name STREQUAL "test_subscriber_performance")
                 target_sources(${test_name} PRIVATE src/subscriber_plugin.cpp)
             endif()
@@ -373,4 +395,5 @@ endif()
 # Ament package handling. ament_auto_package() installs the executables to
 # lib/${PROJECT_NAME}, which is where ros2 run looks for them.
 pluginlib_export_plugin_description_file(image_transport plugin.xml)
+pluginlib_export_plugin_description_file(image_transport video_plugin.xml)
 ament_auto_package(INSTALL_TO_SHARE docs)

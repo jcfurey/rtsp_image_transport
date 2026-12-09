@@ -604,7 +604,8 @@ std::size_t StreamEncoder::encodeVideo(const sensor_msgs::msg::Image& image)
             throw StreamingError("failed to allocate encoded packet");
         last_ts_ = rclcpp::Time(image.header.stamp);
         last_pts_ = -1;
-        packets_.clear();
+        access_units_.clear();
+        pending_inputs_.clear();
         last_pixel_format_ = AV_PIX_FMT_NONE;
         initialized_ = true;
     }
@@ -692,20 +693,32 @@ std::size_t StreamEncoder::encodeVideo(const sensor_msgs::msg::Image& image)
         throw EncodingError(std::format("failed to send video frame to encoder: {}",
                                         av_make_error_string(errbuf, sizeof(errbuf), result)));
     }
+    pending_inputs_.emplace(pts, InputMetadata{stamp, image.header.frame_id});
     std::size_t count = 0;
     while ((result = avcodec_receive_packet(ctx_.get(), pkt_.get())) == 0)
     {
+        auto input = pending_inputs_.find(pkt_->pts);
+        if (input == pending_inputs_.end() && pkt_->pts == AV_NOPTS_VALUE)
+            input = pending_inputs_.begin(); // no B-frames; oldest pending picture
+        if (input == pending_inputs_.end())
+        {
+            av_packet_unref(pkt_.get());
+            throw EncodingError("encoder returned a packet without matching input metadata");
+        }
+        EncodedAccessUnit unit{{}, input->second.stamp, std::move(input->second.frame_id)};
+        pending_inputs_.erase(input);
         if (codec_ == VideoCodec::H264 || codec_ == VideoCodec::H265)
+            count += splitNALs(unit.nals, pkt_->data, pkt_->size, unit.stamp);
+        else if (pkt_->size)
         {
-            count += splitNALs(packets_, pkt_->data, pkt_->size, image.header.stamp);
+            ++count;
+            unit.nals.push_back(std::make_shared<FrameData>(pkt_->data, pkt_->size, unit.stamp));
         }
-        else
-        {
-            count++;
-            FrameDataPtr data = std::make_shared<FrameData>(pkt_->data, pkt_->size, image.header.stamp);
-            packets_.push_back(data);
-        }
+        if (!unit.nals.empty())
+            access_units_.push_back(std::move(unit));
     }
+    if (pending_inputs_.size() > 1024)
+        throw EncodingError("encoder is not returning buffered pictures");
     av_packet_unref(pkt_.get());
     if (result != AVERROR(EAGAIN))
     {
@@ -716,13 +729,22 @@ std::size_t StreamEncoder::encodeVideo(const sensor_msgs::msg::Image& image)
     return count;
 }
 
+std::optional<StreamEncoder::EncodedAccessUnit> StreamEncoder::nextAccessUnit() noexcept
+{
+    if (access_units_.empty()) return {};
+    auto unit = std::move(access_units_.front());
+    access_units_.pop_front();
+    return unit;
+}
+
 FrameDataPtr StreamEncoder::nextPacket() noexcept
 {
-    if (packets_.empty())
-        return FrameDataPtr();
-    FrameDataPtr data = packets_.front();
-    packets_.pop_front();
-    return data;
+    if (access_units_.empty()) return {};
+    auto& nals = access_units_.front().nals;
+    auto packet = std::move(nals.front());
+    nals.erase(nals.begin());
+    if (nals.empty()) access_units_.pop_front();
+    return packet;
 }
 
 VideoCodec StreamEncoder::codec() const noexcept

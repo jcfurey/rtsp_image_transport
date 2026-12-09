@@ -6,6 +6,7 @@
 #include <image_transport/image_transport.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/image_encodings.hpp>
+#include <sensor_msgs/msg/compressed_image.hpp>
 #include <std_msgs/msg/string.hpp>
 
 #include <algorithm>
@@ -71,7 +72,8 @@ struct Relays {
     }
   }
 
-  void start(unsigned i, bool hevc, bool hardware, const std::string &prefix) {
+  void start(unsigned i, bool hevc, bool hardware, const std::string &prefix,
+             bool record) {
     const std::string input = prefix + "/input" + std::to_string(i);
     const std::string output = prefix + "/output" + std::to_string(i) + "/rtsp";
     std::vector<std::string> args{
@@ -93,6 +95,8 @@ struct Relays {
         "out.rtsp.udp_port:=0",
         "-p",
         "out.rtsp.use_hw_encoder:=" + std::string(hardware ? "true" : "false"),
+        "-p",
+        "out.rtsp.publish_compressed_video:=" + std::string(record ? "true" : "false"),
         "-p",
         "qos_overrides." + input + ".subscription.reliability:=best_effort",
         "-p",
@@ -184,6 +188,7 @@ struct Received {
   std::string url;
   std::size_t total = 0, wrong_pixels = 0, steady = 0, isolated = 0;
   std::vector<double> latencies;
+  std::size_t recorded = 0, recorded_bytes = 0, wrong_format = 0;
 };
 
 double percentile(std::vector<double> values, double quantile) {
@@ -205,6 +210,7 @@ int main(int argc, char **argv) {
   const bool all_hevc = mode == "h265";
   const bool hardware = !(argc > 6 && std::string(argv[6]) == "software");
   const bool ros_output = argc > 7 && std::string(argv[7]) == "ros";
+  const bool record = argc > 8 && std::string(argv[8]) == "record";
   if (count < 1 || count > 4 || width < 64 || height < 64 || seconds < 2 ||
       (mode != "h264" && mode != "h265" && mode != "mixed"))
     return 2;
@@ -213,7 +219,7 @@ int main(int argc, char **argv) {
   const std::string prefix = "/rtsp_bench_" + std::to_string(getpid());
   Relays relays;
   for (unsigned i = 0; i < count; ++i)
-    relays.start(i, all_hevc || (mixed && i % 2), hardware, prefix);
+    relays.start(i, all_hevc || (mixed && i % 2), hardware, prefix, record);
   Relays receivers;
   if (ros_output)
     for (unsigned i = 0; i < count; ++i)
@@ -242,6 +248,8 @@ int main(int argc, char **argv) {
     std::vector<rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr>
         raw_subscribers;
     std::vector<rclcpp::Subscription<std_msgs::msg::String>::SharedPtr> urls;
+    std::vector<rclcpp::Subscription<sensor_msgs::msg::CompressedImage>::SharedPtr>
+        recording_subscribers;
     std::vector<std::vector<sensor_msgs::msg::Image>> patterns(count);
     std::atomic<int> phase{0};
     for (unsigned i = 0; i < count; ++i) {
@@ -292,6 +300,21 @@ int main(int argc, char **argv) {
             std::lock_guard<std::mutex> lock(mutex);
             received[i].url = msg->data;
           }));
+      if (record) {
+        recording_subscribers.push_back(node->create_subscription<sensor_msgs::msg::CompressedImage>(
+            output + "/rtsp_video", rclcpp::QoS(32).reliable(),
+            [&, i](sensor_msgs::msg::CompressedImage::ConstSharedPtr msg) {
+              std::lock_guard<std::mutex> lock(mutex);
+              auto &stats = received[i];
+              if (msg->format != (all_hevc || (mixed && i % 2) ? "h265" : "h264") ||
+                  msg->data.empty())
+                ++stats.wrong_format;
+              if (phase.load() == 1) {
+                ++stats.recorded;
+                stats.recorded_bytes += msg->data.size();
+              }
+            }));
+      }
       for (unsigned frame = 0; frame < 8; ++frame)
         patterns[i].push_back(makeImage(width, height, i, frame));
     }
@@ -356,6 +379,13 @@ int main(int argc, char **argv) {
           percentile(stats.latencies, .5), percentile(stats.latencies, .95),
           percentile(stats.latencies, .99), stats.wrong_pixels, unique,
           static_cast<double>(stats.isolated) / 3);
+      if (record) {
+        std::printf("RECORD index=%u frames=%zu fps=%.2f payload_mbps=%.3f wrong_format=%zu\n",
+                    i, stats.recorded, static_cast<double>(stats.recorded) / seconds,
+                    8e-6 * stats.recorded_bytes / seconds, stats.wrong_format);
+        if (!stats.recorded || stats.wrong_format)
+          result = 1;
+      }
       if (!unique || stats.total == 0 || stats.wrong_pixels ||
           (i > 0 && stats.isolated == 0))
         result = 1;
@@ -363,12 +393,12 @@ int main(int argc, char **argv) {
     rusage usage{};
     getrusage(RUSAGE_SELF, &usage);
     std::printf(
-        "TOTAL streams=%u size=%ux%u mode=%s hardware=%d output=%s "
+        "TOTAL streams=%u size=%ux%u mode=%s hardware=%d output=%s recording=%d "
         "ros_to_rtsp_cpu_cores=%.3f "
         "rtsp_to_ros_cpu_cores=%.3f harness_cpu_cores=%.3f "
         "harness_peak_rss_mib=%.1f\n",
         count, width, height, mode.c_str(), hardware,
-        ros_output ? "ros" : "direct", (relay_end - relay_cpu) / seconds,
+        ros_output ? "ros" : "direct", record, (relay_end - relay_cpu) / seconds,
         (receiver_end - receiver_cpu) / seconds,
         (harness_end - harness_cpu) / seconds, usage.ru_maxrss / 1024.0);
     for (auto &subscriber : subscribers)

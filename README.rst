@@ -253,21 +253,31 @@ describes the settings and trade-offs:
 Recording and Playback
 ======================
 
-Recording ``<base topic>/rtsp`` captures the stream URL, not the video, and
-replaying it points the subscriber at a server that is no longer there. To put
-the actual images in a bag, decode them first::
+The optional ``rtsp_video`` companion topic carries compressed H.264/H.265
+pictures in a standard ``sensor_msgs/CompressedImage`` message. It is
+recordable with rosbag2, playable in compatible viewers, and decodable
+through the ``rtsp_video`` image_transport subscriber without an RTSP server.
+No extra encode or decode is required to publish the recorded bitstream::
+
+  ros2 launch rtsp_image_transport ros_to_rtsp_h264.launch.yaml \
+      publish_compressed_video:=true
+  ros2 bag record -s mcap --topics /camera/image_h264/rtsp_video
+
+For an external IP camera, use ``rtsp_to_video.launch.yaml`` with its URL
+topic. See the `video recording and replay guide <docs/video_recording.rst>`_
+for naming, timestamps, keyframes, and ROS playback.
+
+Recording only ``<base topic>/rtsp`` still captures the URL rather than video.
+For uncompressed recordings, decode to a raw image topic first::
 
   ros2 run image_transport republish --ros-args \
       -p in_transport:=rtsp -p out_transport:=raw \
       -r in/rtsp:=/camera/image/rtsp -r out:=/camera/image/raw
   ros2 bag record /camera/image/raw
 
-The raw topic then plays back like any other, including in a ROS system
-running on ``--clock``.
-
-If you do end up replaying a recorded URL topic, set
-``-p in.rtsp.reconnect_policy:=0`` so the subscriber does not spend the session
-retrying a stream that no longer exists.
+If replaying a recorded URL topic rather than video, set
+``-p in.rtsp.reconnect_policy:=0`` to avoid repeated connection attempts to
+an unavailable stream.
 
 Supported image_transport versions
 ==================================
@@ -317,9 +327,9 @@ Lossy compression may introduce artifacts that affect image processing
 algorithms even when they are not visible to the human eye. Use a transport
 that preserves the original pixels when required.
 
-You cannot use `rosbag2`_ to record data from ``rtsp_image_transport``
-directly; you will just end up with a bunch of useless URL string messages.
-See `Recording and Playback`_ for the way around that.
+The RTSP URL topic alone does not contain video. Record the optional encoded
+video companion topic or decoded raw images with `rosbag2`_; see
+`Recording and Playback`_.
 
 Supported Formats
 =================

@@ -61,6 +61,8 @@ public:
     std::optional<std::uint32_t> rtp_timestamp;
     std::optional<std::uint32_t> rtp_ssrc;
     bool rtcp_synchronized = false;
+    // A known discarded picture or source discontinuity precedes this unit.
+    bool discontinuity = false;
 
 private:
     unsigned char* data_;

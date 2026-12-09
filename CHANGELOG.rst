@@ -4,6 +4,8 @@ Changelog for package rtsp_image_transport
 
 Forthcoming
 -----------
+* Add opt-in H.264/H.265 compressed video topics using standard ROS messages,
+  standalone RTSP recording, and image_transport bag playback.
 * Add hardware-accelerated decoding, software fallback, and native-format
   image encoding without an OpenCV dependency.
 * Improve access-unit framing, RTSP session recovery, keepalives, per-client

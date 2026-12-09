@@ -52,7 +52,7 @@ that exercises `max_latency`, the reconnect policy and the decoder stall
 watchdog, because it goes through `SubscriberPlugin` rather than driving the
 client directly.
 
-### `multi_stream_bench STREAMS WIDTH HEIGHT SECONDS {h264|h265|mixed} [hardware|software] [direct|ros]`
+### `multi_stream_bench STREAMS WIDTH HEIGHT SECONDS {h264|h265|mixed} [hardware|software] [direct|ros] [record]`
 
 Runs one to four independent raw ROS image topics through separate
 `image_transport republish` processes, each serving its own RTSP output.
@@ -106,6 +106,18 @@ allows it:
 Four raw 1080p outputs still showed UDP receive-buffer drops with this setting
 on the measurement host. Keep raw ROS delivery measurements separate from direct
 RTSP output measurements when assessing capacity.
+
+To measure the cost of serving a live RTSP stream while exposing compressed
+video for recording, append `record` to either output mode:
+
+    build/rtsp_image_transport/multi_stream_bench 2 640 480 5 mixed software direct record
+
+The harness subscribes reliably to each encoder's `rtsp_video` topic and
+reports a separate `RECORD` line with frame rate, compressed payload bitrate,
+and format errors. The existing live-viewer latency, CPU and peak harness
+memory measurements remain available for comparison against a run without
+`record`. This exercises DDS delivery of the recording companion, not disk
+I/O; actual MCAP recording and replay are covered by `test_video_recording`.
 
 ### `soak {udp|tcp} {h264|h265} SECONDS LABEL`
 
