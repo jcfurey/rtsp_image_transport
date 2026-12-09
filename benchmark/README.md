@@ -4,10 +4,6 @@ Measurement programs for the transport and latency work. They are not tests:
 they take minutes, several need a lossy link, and their output is numbers to
 read rather than assertions to pass. Nothing here runs in CI.
 
-The [2026-09-08 audit](../AUDIT.md) records the latest bidirectional regression
-results and a four-stream H.264/H.265 software measurement, including the
-effect of raw ROS middleware delivery on this host.
-
 Build them with:
 
     colcon build --packages-select rtsp_image_transport \
@@ -96,9 +92,9 @@ crossed outputs, or loss of another stream during the pause return a nonzero
 exit status. Frame rate and latency are measurements without pass/fail limits.
 Each invocation uses unique topic names, ephemeral RTSP ports, and stops its
 own relay processes when it finishes. Run scaling trials sequentially in an
-unused ROS domain so they do not compete with each other or a running vehicle.
+unused ROS domain so they do not compete with each other or other ROS applications.
 
-The audit also tested Cyclone DDS with a per-process 4 MiB receive-buffer
+A previous four-stream measurement also tested Cyclone DDS with a per-process 4 MiB receive-buffer
 request. To reproduce that configuration on a host whose socket-buffer limit
 allows it:
 
@@ -108,7 +104,7 @@ allows it:
         build/rtsp_image_transport/multi_stream_bench 4 1920 1080 30 h265 hardware ros
 
 Four raw 1080p outputs still showed UDP receive-buffer drops with this setting
-on the audit host. Keep raw ROS delivery measurements separate from direct
+on the measurement host. Keep raw ROS delivery measurements separate from direct
 RTSP output measurements when assessing capacity.
 
 ### `soak {udp|tcp} {h264|h265} SECONDS LABEL`
@@ -126,8 +122,8 @@ built into the subscriber. `RTSP_BENCH_NO_SLICE=1` skips the
 ### `loss_bench {udp|tcp} SECONDS WIDTH HEIGHT BITRATE LABEL`
 
 The transport comparison at the packet level: latency from the sender's
-presentation stamp to NAL arrival, without the decoder in the way. Used for
-the UDP-versus-TCP table in the fork notes.
+presentation stamp to NAL arrival, without the decoder in the way. See the
+[transport tuning guide](../docs/transport_tuning.rst) for measurement context.
 
 ### `nalscope SECONDS`
 
@@ -158,7 +154,7 @@ Small, but it is what turns "slice-max-size splits the picture" into a number.
 
 ## What these established
 
-See `NAUTILUS_FORK.md` for the findings and their numbers. The short version:
+These programs help characterize three distinct parts of the transport:
 
 - The RTP presentation timeline used to run fast, which is measurable end to
   end as decoded images arriving further apart than they were stamped.

@@ -29,6 +29,15 @@
 namespace rtsp_image_transport
 {
 
+// Repeated plugin setup and parameter overrides may leave parameters declared.
+inline void declareParameterIfMissing(
+    const rclcpp::node_interfaces::NodeParametersInterface::SharedPtr& parameters, const std::string& name,
+    const rclcpp::ParameterValue& value, const rcl_interfaces::msg::ParameterDescriptor& descriptor)
+{
+    if (!parameters->has_parameter(name))
+        parameters->declare_parameter(name, value, descriptor);
+}
+
 inline std::string topicParameterBase(const std::string& node_namespace, const std::string& base_topic,
                                       const std::string& transport)
 {

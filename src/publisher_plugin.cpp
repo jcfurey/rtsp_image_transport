@@ -44,14 +44,6 @@ namespace rtsp_image_transport
 namespace
 {
 
-void declareParameter(
-    const rclcpp::node_interfaces::NodeParametersInterface::SharedPtr& parameters, const std::string& name,
-    const rclcpp::ParameterValue& value, const rcl_interfaces::msg::ParameterDescriptor& descriptor)
-{
-    if (!parameters->has_parameter(name))
-        parameters->declare_parameter(name, value, descriptor);
-}
-
 template<typename Number>
 std::string withSI(Number value)
 {
@@ -398,53 +390,52 @@ void PublisherPlugin::setupParameters(
     const rclcpp::node_interfaces::NodeParametersInterface::SharedPtr& node_parameters)
 {
     using rcl_interfaces::msg::ParameterDescriptor;
-    declareParameter(node_parameters, param_base_name_ + ".codec", rclcpp::ParameterValue("H264"),
-                     ParameterDescriptor()
-                         .set__description("video encoding format")
-                         .set__additional_constraints("one of " + knownCodecNames() + " (case insensitive)"));
-    declareParameter(
+    declareParameterIfMissing(
+        node_parameters, param_base_name_ + ".codec", rclcpp::ParameterValue("H264"),
+        ParameterDescriptor()
+            .set__description("video encoding format")
+            .set__additional_constraints("one of " + knownCodecNames() + " (case insensitive)"));
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".target_bitrate",
         rclcpp::ParameterValue(static_cast<int>(config_->target_bitrate)),
         ParameterDescriptor()
             .set__description("targeted encoding bitrate [bits/s]")
             .set__integer_range({rcl_interfaces::msg::IntegerRange().set__from_value(0).set__to_value(100000000)}));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".expected_framerate",
         rclcpp::ParameterValue(static_cast<int>(config_->expected_framerate)),
         ParameterDescriptor()
             .set__description("expected video frame rate [frames/s]")
             .set__integer_range({rcl_interfaces::msg::IntegerRange().set__from_value(1).set__to_value(100)}));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".keyframe_interval",
         rclcpp::ParameterValue(static_cast<int>(config_->keyframe_interval)),
         ParameterDescriptor()
-            .set__description("frames between key frames (0 = one per second, from expected_framerate). This is "
-                              "how long a receiver stays damaged after losing a packet, since every picture "
-                              "referencing the lost one is wrong until the next key frame; shorten it for a "
-                              "lossy link, at the cost of bandwidth")
+            .set__description("frames between key frames (0 = one per second, from expected_framerate). Shorter "
+                              "intervals can reduce startup and recovery time at the cost of bitrate")
             .set__integer_range({rcl_interfaces::msg::IntegerRange().set__from_value(0).set__to_value(600)}));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".intra_refresh", rclcpp::ParameterValue(config_->intra_refresh),
         ParameterDescriptor().set__description(
             "sweep a band of intra macroblocks across the picture instead of sending periodic key frames. "
             "On a lossy link this removes the single large indispensable picture whose loss corrupts "
             "everything after it, at the cost of bitrate; a client joining mid-stream also has no key "
             "frame to start from and must wait out a sweep"));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".use_hw_encoder", rclcpp::ParameterValue(config_->use_hw_encoder),
         ParameterDescriptor().set__description("use NVENC or VAAPI hardware acceleration if possible"));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".udp_port", rclcpp::ParameterValue(static_cast<int>(config_->udp_port)),
         ParameterDescriptor()
             .set__description("RTSP TCP listening port (legacy udp_port name; 0 = auto select)")
             .set__integer_range({rcl_interfaces::msg::IntegerRange().set__from_value(0).set__to_value(65535)}));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".udp_packet_size",
         rclcpp::ParameterValue(static_cast<int>(config_->udp_packet_size)),
         ParameterDescriptor()
             .set__description("size limit for UDP packets [octets]")
             .set__integer_range({rcl_interfaces::msg::IntegerRange().set__from_value(576).set__to_value(9000)}));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".use_ip_multicast",
         rclcpp::ParameterValue(config_->use_ip_multicast),
         ParameterDescriptor().set__description("use IP multicast for RTP stream"));

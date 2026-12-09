@@ -2,6 +2,19 @@
 Changelog for package rtsp_image_transport
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+* Add hardware-accelerated decoding, software fallback, and native-format
+  image encoding without an OpenCV dependency.
+* Improve access-unit framing, RTSP session recovery, keepalives, per-client
+  queues, and low-latency playback.
+* Add video subsession selection, private credential files, configurable
+  RTP transport, and keyframe/intra-refresh controls.
+* Support simulated time, source timing observations, QoS, demand-driven
+  encoding, and the image_transport node-interface API.
+* Add ROS/RTSP bridge launch files, optional camera profiles, regression tests,
+  and standalone measurement programs.
+
 2.0.2 (2026-05-25)
 ------------------
 * Drop obsolete display_picture_number

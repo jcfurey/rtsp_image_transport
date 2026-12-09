@@ -112,7 +112,7 @@ can request a 50 ms queue budget::
       input_topic:=/camera/image_h264/rtsp \
       output_topic:=/camera/image_decoded max_latency:=0.05
 
-See the main README's hardware-decoding and latency sections for the decoder
+See the `transport tuning guide <transport_tuning.rst>`_ for decoder
 selection, colour-conversion thread, reconnect, and corruption controls.
 
 When joining an already-running H.264/H.265 stream, the decoder can receive
@@ -140,7 +140,7 @@ more capture, encoding, and link bandwidth. These choices depend on the
 camera driver and belong in its launch configuration.
 
 The generic H.264/H.265 encoder already uses low-latency presets. On NVENC,
-the fork also sets ``delay=0``: ``zerolatency`` alone leaves a separate async
+the encoder also sets ``delay=0``: ``zerolatency`` alone leaves a separate async
 output queue enabled. This fix applies to streams from any supported camera,
 not only the ZED example.
 

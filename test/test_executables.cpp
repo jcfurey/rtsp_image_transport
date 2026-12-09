@@ -25,6 +25,8 @@
 #include "stream_client.h"
 #include "test_helpers.h"
 
+#include "placeholder_image.h"
+
 #include <gtest/gtest.h>
 
 #include <rclcpp/rclcpp.hpp>
@@ -219,6 +221,17 @@ TEST(PublishRtspStream, PublishesTheUrlOnTheTransportTopic)
     ASSERT_TRUE(awaitUrl("/executable_test/camera/rtsp", received, 30s))
         << "the URL never arrived on the transport topic";
     EXPECT_EQ(received, url);
+}
+
+TEST(PlaceholderImage, IsAOnePixelBlackBgrImage)
+{
+    const auto image = rtsp_image_transport::makePlaceholderImage();
+    EXPECT_EQ(image.width, 1u);
+    EXPECT_EQ(image.height, 1u);
+    EXPECT_EQ(image.encoding, "bgr8");
+    EXPECT_EQ(image.step, 3u);
+    EXPECT_FALSE(image.is_bigendian);
+    EXPECT_EQ(image.data, (std::vector<uint8_t>{0, 0, 0}));
 }
 
 /* The placeholder image exists so that consumers which only ever look at the

@@ -98,19 +98,15 @@ option support and frame-drop behavior require validation on the actual model.
 Lucid GigE playback
 -------------------
 
-Install the ERDC ``lucid_camera_driver`` exposing
-``Lucid_Driver::Lucid_Camera``, its message package, and the Arena SDK. The
-profile was checked against the local ``driver-hardening`` source API::
+Install a compatible ``lucid_camera_driver`` exposing
+``Lucid_Driver::Lucid_Camera``, its message package, and the Arena SDK::
 
-  ros2 launch rtsp_image_transport lucid_rtsp.launch.py serial_number:=220903154
+  ros2 launch rtsp_image_transport lucid_rtsp.launch.py serial_number:=YOUR_SERIAL
   # In another terminal:
   ros2 run rtsp_image_transport play_rtsp
 
-Live playback was also checked with a TRI050S1-Q at 10.2.2.36, serial
-233100494. With that camera's existing native format/ROI, this command
-preserved ``bayer_rggb8`` at 2448x2048 and delivered 15 fps::
-
-  ros2 launch rtsp_image_transport lucid_rtsp.launch.py serial_number:=233100494
+Live playback was checked with a TRI050S1-Q using its existing native
+format/ROI, preserving ``bayer_rggb8`` at 2448x2048 and delivering 15 fps.
 
 The serial is passed as a string, including an all-numeric serial. This driver
 selects by serial only when it has the expected nine-character form. Its image
@@ -123,7 +119,7 @@ formats are 8-bit mono, RGB/BGR, or Bayer; packed and higher-bit-depth formats
 need a supported 8-bit device mode. For a color camera supporting BayerRG8::
 
   ros2 launch rtsp_image_transport lucid_rtsp.launch.py \
-      serial_number:=220903154 image_encoding:=bayer_rggb8 framerate:=30
+      serial_number:=YOUR_SERIAL image_encoding:=bayer_rggb8 framerate:=30
 
 For a monochrome camera supporting Mono8, use ``image_encoding:=mono8``.
 Select a format and frame rate the specific camera supports. The RTSP encoder
@@ -237,9 +233,7 @@ not part of the package or its launch commands. Normal playback was restored
 and verified without the probe. The ZED latency numbers are not measurements
 of RealSense or Lucid cameras.
 
-Lucid controls were checked against the local ``driver-hardening`` source.
-Its driver and message package were then built in a separate overlay against
-an existing local x64 Arena SDK. The TRI050S1-Q, firmware 1.141.0.0, was
+The Lucid driver and message package were built against the x64 Arena SDK. The TRI050S1-Q, firmware 1.141.0.0, was
 tested on 2026-11-09 through this package's composed launch:
 
 * Native 2448x2048 ``bayer_rggb8`` capture delivered 15 fps with 1400-byte
@@ -261,29 +255,3 @@ Hardware-free tests check typed serials/parameters, color-only RealSense
 routing, native Lucid configuration, matching camera/encoder topics, optional
 dependencies, and both composed and separate launch construction. The driver
 and SDK source trees were not modified for these live checks.
-
-Reference material
-------------------
-
-The local checkout of `video_pipeline_ws
-<https://public.git.erdc.dren.mil/JCFurey/video_pipeline_ws.git>`_ matched its
-remote HEAD ``99cfd8c9f24e41621da4f4dec5c917384437d081`` when reviewed. Relevant
-source paths in that revision include:
-
-* ``results/lucid_driver_hardening.md``: live TRI028S-C bring-up, packet-size
-  negotiation failures, serial typing, stale acquisition recovery, and
-  throughput tuning. Its throughput cap was a mitigation for observed burst
-  instability, not a proven universal latency improvement or confirmed PoE
-  root cause.
-* ``src/video_pipeline_bringup/config/cameras/lucid.yaml`` and
-  ``src_optional/lucid_camera_driver``: the camera and driver controls used by
-  this profile. The profile uses the existing optional driver API; it does not
-  copy or alter the vendor SDK.
-* ``src_optional/realsense-ros/realsense2_camera``: color-profile parameters,
-  private image topic naming, component support, and native YUYV ROS encoding.
-* ``docs/measurement-methodology.md`` and
-  ``docs/algorithms/frame-age-calculation.md``: timestamp origins and why
-  subscriber callback age alone is not exposure-to-display latency.
-
-The upstream RealSense source for version 4.58.4 was also checked against the
-installed wrapper's topic naming and QoS parameter registration.

@@ -18,11 +18,10 @@
  * limitations under the License.
  *
  ****************************************************************************/
+#include "placeholder_image.h"
 #include "topic_parameter.h"
 
 #include <rclcpp/rclcpp.hpp>
-#include <sensor_msgs/image_encodings.hpp>
-#include <sensor_msgs/msg/image.hpp>
 #include <std_msgs/msg/string.hpp>
 
 int main(int argc, char** argv)
@@ -63,15 +62,10 @@ int main(int argc, char** argv)
     {
         RCLCPP_WARN(logger, "URL does not begin with rtsp://");
     }
-    sensor_msgs::msg::Image::SharedPtr rtsp_only_img = std::make_shared<sensor_msgs::msg::Image>();
-    rtsp_only_img->height = 1;
-    rtsp_only_img->width = 1;
-    rtsp_only_img->encoding = sensor_msgs::image_encodings::BGR8;
-    rtsp_only_img->step = 3;
-    rtsp_only_img->data = {0, 0, 0};
+    const auto placeholder = rtsp_image_transport::makePlaceholderImage();
     rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr pub0 = node->create_publisher<sensor_msgs::msg::Image>(
         topic, rclcpp::QoS(rclcpp::KeepLast(1)).durability(RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL));
-    pub0->publish(*rtsp_only_img);
+    pub0->publish(placeholder);
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr pub = node->create_publisher<std_msgs::msg::String>(
         topic + "/rtsp", rclcpp::QoS(rclcpp::KeepLast(1)).durability(RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL));
     pub->publish(url);

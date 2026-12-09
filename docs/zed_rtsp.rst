@@ -3,7 +3,7 @@ USB ZED capture and low-latency playback
 
 This package includes the complete USB ZED example: capture, H.264 encoding
 through ``rtsp_image_transport``, optional decoding back to ROS, and a native
-playback helper. It does not require the Nautilus workspace or ``settings_erdc``.
+playback helper.
 The `camera profiles <camera_profiles.rst>`_ share the encoder integration
 with RealSense and Lucid examples; the defaults and device controls differ
 by driver.
@@ -114,7 +114,7 @@ the raw image transport; the dedicated encoder component owns the RTSP stream.
 The shared process avoids serializing raw images between those two components.
 
 The launch uses the caller's ROS domain, middleware, discovery configuration,
-and log directory. It does not impose Nautilus-specific environment settings.
+and log directory.
 The RTSP listener accepts connections on host network interfaces; remote
 clients use the advertised host address instead of ``127.0.0.1``.
 
@@ -155,7 +155,7 @@ preserves an explicitly set ``SDL_RENDER_VSYNC`` value::
 Encoder fix and measured latency
 --------------------------------
 
-The fork explicitly sets NVENC's ``delay=0`` alongside ``zerolatency=1``.
+The encoder explicitly sets NVENC's ``delay=0`` alongside ``zerolatency=1``.
 Zero reordering alone leaves FFmpeg's separate asynchronous output queue
 enabled, so the first encoded image waits for future images. The hardware
 regression ``StreamEncoder.NvencProducesFirstImageWithoutPrimingFrames`` failed

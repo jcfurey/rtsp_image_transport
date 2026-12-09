@@ -70,3 +70,24 @@ TEST(TopicParameter, DetectsAnUnremappedTopic)
        shows up something else is wrong — but it is certainly not a remap. */
     EXPECT_TRUE(topicWasRemapped("image", "/", "image"));
 }
+
+TEST(TopicParameter, DeclaresOnlyMissingParameters)
+{
+    auto context = std::make_shared<rclcpp::Context>();
+    context->init(0, nullptr);
+    {
+        rclcpp::Node node("parameter_declaration_test", rclcpp::NodeOptions().context(context));
+        auto parameters = node.get_node_parameters_interface();
+        const std::string name = "image.rtsp.test";
+        rcl_interfaces::msg::ParameterDescriptor descriptor;
+        descriptor.description = "original descriptor";
+        declareParameterIfMissing(parameters, name, rclcpp::ParameterValue(10), descriptor);
+        EXPECT_EQ(node.get_parameter(name).as_int(), 10);
+        node.set_parameter(rclcpp::Parameter(name, 20));
+        declareParameterIfMissing(parameters, name, rclcpp::ParameterValue(30),
+                                  rcl_interfaces::msg::ParameterDescriptor());
+        EXPECT_EQ(node.get_parameter(name).as_int(), 20);
+        EXPECT_EQ(node.describe_parameter(name).description, "original descriptor");
+    }
+    context->shutdown("test finished");
+}

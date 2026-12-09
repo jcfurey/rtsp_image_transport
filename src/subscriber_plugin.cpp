@@ -49,14 +49,6 @@ namespace rtsp_image_transport
 namespace
 {
 
-void declareParameter(
-    const rclcpp::node_interfaces::NodeParametersInterface::SharedPtr& parameters, const std::string& name,
-    const rclcpp::ParameterValue& value, const rcl_interfaces::msg::ParameterDescriptor& descriptor)
-{
-    if (!parameters->has_parameter(name))
-        parameters->declare_parameter(name, value, descriptor);
-}
-
 class ScheduledCB : public rclcpp::Waitable
 {
 public:
@@ -561,83 +553,82 @@ void SubscriberPlugin::setupParameters(
     const rclcpp::node_interfaces::NodeParametersInterface::SharedPtr& node_parameters)
 {
     using rcl_interfaces::msg::ParameterDescriptor;
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".frame_id", rclcpp::ParameterValue(config_->frame_id),
         ParameterDescriptor().set__description(
             "frame_id assigned to decoded images (RTSP video carries no ROS header)"));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".use_hw_decoder",
         rclcpp::ParameterValue(config_->decoder.use_hw_decoder),
         ParameterDescriptor().set__description("use GPU accelerated video decoding if possible"));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".hw_device", rclcpp::ParameterValue(config_->decoder.hw_device),
         ParameterDescriptor().set__description(
             "hardware device for video decoding: auto, none, or a specific FFmpeg device "
             "(cuda, vaapi, qsv, vdpau, drm, vulkan, videotoolbox, d3d11va)"));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".hw_device_path",
         rclcpp::ParameterValue(config_->decoder.hw_device_path),
         ParameterDescriptor().set__description(
             "which GPU to decode on when the machine has several: a DRM render node such as "
             "/dev/dri/renderD128 for VAAPI and Quick Sync, or a device index for CUDA "
             "(empty = let FFmpeg choose)"));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".decoder", rclcpp::ParameterValue(config_->decoder.decoder),
         ParameterDescriptor().set__description(
             "force a specific FFmpeg decoder, e.g. hevc_cuvid or h264_qsv (empty = choose automatically)"));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".low_latency", rclcpp::ParameterValue(config_->decoder.low_latency),
         ParameterDescriptor().set__description("decode with minimal buffering; disable for streams with B-frames"));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".timestamp_source",
         rclcpp::ParameterValue(static_cast<int>(config_->timestamp_source)),
         ParameterDescriptor()
             .set__description("image time stamp source (0 = sender clock via RTCP, 1 = time of reception, "
                               "2 = automatic: sender clock unless simulated time is in use)")
             .set__integer_range({rcl_interfaces::msg::IntegerRange().set__from_value(0).set__to_value(2)}));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".video_subsession",
         rclcpp::ParameterValue(config_->video_subsession),
         ParameterDescriptor()
             .set__description("zero-based supported video subsession to decode")
             .set__integer_range({rcl_interfaces::msg::IntegerRange().set__from_value(0).set__to_value(31)}));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".rtp_over_tcp", rclcpp::ParameterValue(config_->rtp_over_tcp),
         ParameterDescriptor().set__description(
             "carry RTP interleaved over the RTSP TCP connection instead of its own UDP sockets. Off by "
             "default: TCP retransmits and reorders, and a live viewer waits behind data it will never "
             "use, so a lost packet costs latency rather than a frame. Turn it on for a lossy link where "
             "artefacts matter more than delay, or for a server that will not do UDP"));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".rtp_buffer_size",
         rclcpp::ParameterValue(config_->rtp_buffer_size),
         ParameterDescriptor()
             .set__description("receive buffer requested for the RTP socket [bytes], UDP only "
                               "(0 = keep the system default)")
             .set__integer_range({rcl_interfaces::msg::IntegerRange().set__from_value(0).set__to_value(64 << 20)}));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".rtp_reorder_window_us", rclcpp::ParameterValue(-1),
         ParameterDescriptor()
             .set__description("UDP packet reordering window in microseconds (-1 keeps Live555's default, "
                               "0 skips missing packets immediately)")
             .set__integer_range({rcl_interfaces::msg::IntegerRange().set__from_value(-1)
                                  .set__to_value(std::numeric_limits<unsigned>::max())}));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".drop_corrupt_frames",
         rclcpp::ParameterValue(config_->decoder.drop_corrupt_frames),
         ParameterDescriptor().set__description(
             "drop frames the decoder could not fully reconstruct instead of publishing the concealed "
             "result; trades artefacts for stutter on a lossy stream"));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".sws_threads",
         rclcpp::ParameterValue(config_->decoder.sws_threads),
         ParameterDescriptor()
             .set__description("worker threads for the YUV to BGR conversion (0 = one per hardware thread); "
                               "changes apply to the next converted image without restarting the decoder; "
-                              "the default shares the CPU with the rest of the vehicle rather than taking "
-                              "everything the machine has")
+                              "the default limits CPU contention between concurrent streams")
             .set__integer_range({rcl_interfaces::msg::IntegerRange().set__from_value(0).set__to_value(64)}));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".max_latency",
         rclcpp::ParameterValue(1e-3 * config_->max_latency.count()),
         ParameterDescriptor()
@@ -649,7 +640,7 @@ void SubscriberPlugin::setupParameters(
                               "queue is also limited to 120 access units or 64 MiB")
             .set__floating_point_range(
                 {rcl_interfaces::msg::FloatingPointRange().set__from_value(0).set__to_value(10)}));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".decoder_stall_timeout",
         rclcpp::ParameterValue(1e-3 * config_->decoder_stall_timeout.count()),
         ParameterDescriptor()
@@ -659,26 +650,26 @@ void SubscriberPlugin::setupParameters(
                               "detect. A second stall retries the session if the failure policy permits (0 = disable watchdog)")
             .set__floating_point_range(
                 {rcl_interfaces::msg::FloatingPointRange().set__from_value(0).set__to_value(60)}));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".reconnect_policy",
         rclcpp::ParameterValue(static_cast<int>(config_->reconnect_policy)),
         ParameterDescriptor()
             .set__description("client reconnect policy (0 = never, 1 = on timeout, 2 = on failure, 3 = always)")
             .set__integer_range({rcl_interfaces::msg::IntegerRange().set__from_value(0).set__to_value(3)}));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".timeout", rclcpp::ParameterValue(1e-3 * config_->timeout.count()),
         ParameterDescriptor()
             .set__description("client session timeout [s] (0 = unlimited)")
             .set__floating_point_range(
                 {rcl_interfaces::msg::FloatingPointRange().set__from_value(0).set__to_value(60)}));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".reconnect_minwait",
         rclcpp::ParameterValue(1e-3 * config_->reconnect_minwait.count()),
         ParameterDescriptor()
             .set__description("minimum delay between connection attempts [s]")
             .set__floating_point_range(
                 {rcl_interfaces::msg::FloatingPointRange().set__from_value(0).set__to_value(60)}));
-    declareParameter(
+    declareParameterIfMissing(
         node_parameters, param_base_name_ + ".reconnect_maxwait",
         rclcpp::ParameterValue(1e-3 * config_->reconnect_maxwait.count()),
         ParameterDescriptor()

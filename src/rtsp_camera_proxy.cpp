@@ -19,12 +19,11 @@
  *
  ****************************************************************************/
 #include "host_override.h"
+#include "placeholder_image.h"
 
 #include <BasicUsageEnvironment.hh>
 #include <liveMedia.hh>
 #include <rclcpp/rclcpp.hpp>
-#include <sensor_msgs/image_encodings.hpp>
-#include <sensor_msgs/msg/image.hpp>
 #include <std_msgs/msg/string.hpp>
 
 #include <format>
@@ -71,12 +70,7 @@ int main(int argc, char** argv)
                     "address %s",
                     rtsp_image_transport::socket_bound_address(ros_sock).c_str());
     }
-    sensor_msgs::msg::Image::SharedPtr rtsp_only_img = std::make_shared<sensor_msgs::msg::Image>();
-    rtsp_only_img->height = 1;
-    rtsp_only_img->width = 1;
-    rtsp_only_img->encoding = sensor_msgs::image_encodings::BGR8;
-    rtsp_only_img->step = 3;
-    rtsp_only_img->data = {0, 0, 0};
+    const auto placeholder = rtsp_image_transport::makePlaceholderImage();
     /* Anything larger is silently truncated, and 500 kB did not hold the key
        frames of a 4K camera. Matches the publisher's RTSP server. */
     OutPacketBuffer::maxSize = 16u << 20;
@@ -131,7 +125,7 @@ int main(int argc, char** argv)
 
         camera_pub_raw.push_back(node->create_publisher<sensor_msgs::msg::Image>(
             camera_base_topic, rclcpp::QoS(rclcpp::KeepLast(1)).durability(RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL)));
-        camera_pub_raw.back()->publish(*rtsp_only_img);
+        camera_pub_raw.back()->publish(placeholder);
         camera_pub_rtsp.push_back(node->create_publisher<std_msgs::msg::String>(
             camera_base_topic + "/rtsp", rclcpp::QoS(rclcpp::KeepLast(1))
                                              .durability(RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL)

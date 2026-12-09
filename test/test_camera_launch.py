@@ -55,7 +55,7 @@ class CameraLaunch(unittest.TestCase):
             self.assertIs(params[name], False, name)
 
     def test_lucid_keeps_native_encoding_and_uses_typed_driver_parameters(self):
-        config = CAMERA._configuration(context('lucid', serial_number='220903154'))
+        config = CAMERA._configuration(context('lucid', serial_number='123456789'))
         params = config['parameters'][0]
         self.assertEqual(config['profile']['plugin'], 'Lucid_Driver::Lucid_Camera')
         self.assertEqual(params['image_encoding'], '')
@@ -67,10 +67,10 @@ class CameraLaunch(unittest.TestCase):
 
     def test_serials_and_empty_native_format_survive_ros_parameter_evaluation(self):
         for kind, serial_key in [('lucid', 'serial_number'), ('realsense', 'serial_no')]:
-            launch_context = context(kind, serial_number='220903154')
+            launch_context = context(kind, serial_number='123456789')
             config = CAMERA._configuration(launch_context)
             evaluated = evaluate_parameters(launch_context, normalize_parameters(config['parameters']))[0]
-            self.assertEqual(evaluated[serial_key], '220903154')
+            self.assertEqual(evaluated[serial_key], '123456789')
             self.assertIsInstance(evaluated[serial_key], str)
             if kind == 'lucid':
                 self.assertEqual(evaluated['image_encoding'], '')

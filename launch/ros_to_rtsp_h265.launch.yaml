@@ -35,24 +35,18 @@ launch:
       name: intra_refresh
       default: 'false'
       description: >-
-        Sweep a band of intra macroblocks across the picture instead of
-        sending periodic key frames. On a lossy link this removes the single
-        large indispensable picture whose loss corrupts everything after it,
-        at the cost of bitrate: measured medians of frames delivered went
-        24% -> 79% at 1% packet loss and 18% -> 57% at 2%.
-        CAVEAT, and it is not measured: with no periodic key frame a client
-        joining a stream that is already running has nothing to start from
-        and must wait out a full sweep. Encoding starts when the first client
-        connects, so that client is fine; a SECOND viewer, or any multicast
-        receiver, is the untested case. Verify before relying on this with
-        more than one simultaneous viewer.
+        Enable rolling intra refresh when supported by the encoder. This may
+        improve recovery on lossy links at the cost of bitrate. A client
+        joining an active stream may have to wait through a refresh cycle
+        before the picture is usable; verify late joins and multicast on
+        your actual network. See the transport tuning guide.
   - arg:
       name: keyframe_interval
       default: '0'
       description: >-
         Frames between key frames (0 = one per second, from framerate).
         Shortening it costs bandwidth and lets a client joining mid-stream
-        start sooner; it is not a remedy for packet loss.
+        start sooner and may reduce recovery time.
 
   - node:
       pkg: image_transport

@@ -461,8 +461,8 @@ protected:
 
 }  // namespace
 
-/* The camera this fork exists for announces its parameter sets only in the SDP
-   and never repeats them in band, so they have to reach the decoder ahead of
+/* Some cameras announce their parameter sets only in the SDP
+   and never repeat them in band, so they have to reach the decoder ahead of
    the first slice. */
 TEST_F(FrameExtractorTest, PrependsTheSdpParameterSetsToTheFirstFrame)
 {

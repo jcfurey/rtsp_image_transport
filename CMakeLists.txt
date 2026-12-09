@@ -245,9 +245,10 @@ target_link_libraries(
 )
 
 install(TARGETS ${PROJECT_NAME} LIBRARY DESTINATION lib)
-install(FILES plugin.xml DESTINATION share/${PROJECT_NAME})
 install(PROGRAMS scripts/play_rtsp DESTINATION lib/${PROJECT_NAME})
-install(FILES benchmark/zed_rtsp_latency.json DESTINATION share/${PROJECT_NAME}/benchmark)
+install(FILES README.rst DESTINATION share/${PROJECT_NAME})
+install(FILES benchmark/README.md benchmark/zed_rtsp_latency.json
+        DESTINATION share/${PROJECT_NAME}/benchmark)
 install(FILES
         launch/camera_rtsp.launch.py
         launch/zed_rtsp.launch.py
@@ -263,7 +264,6 @@ install(FILES
 # assertions. See benchmark/README.md.
 option(BUILD_BENCHMARKS "Build the transport and latency measurement programs" OFF)
 if(BUILD_BENCHMARKS)
-    find_package(ament_cmake_gtest REQUIRED)
     set(benchmarks
         latency_bench
         multi_stream_bench
@@ -276,7 +276,7 @@ if(BUILD_BENCHMARKS)
     foreach(bench IN LISTS benchmarks)
         add_executable(${bench} benchmark/${bench}.cpp)
         target_include_directories(
-            ${bench} PRIVATE src test ${CMAKE_CURRENT_BINARY_DIR} 
+            ${bench} PRIVATE test
         )
         target_link_libraries(${bench} ${PROJECT_NAME}_core)
         # These benchmarks drive the real image_transport plugins.
